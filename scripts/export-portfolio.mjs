@@ -12,7 +12,7 @@ import { findSecrets } from "./secret-scan.mjs";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const out = process.env.PORTFOLIO_OUT ?? join(root, "out", "portfolio");
 const include = [
-  "company/src", "company/test", "company/public", "company/rules", "company/package.json", "company/tsconfig.json",
+  "company/src", "company/test", "company/public", "company/rules", "company/package.json", "company/package-lock.json", "company/tsconfig.json",
   "scripts", "docs/DECISIONS.md", "assets/music/README.md", "assets/sfx/README.md", "assets/fonts/README.md",
   "SECURITY.md", ".github/workflows/ci.yml", "daily.cmd", "make-draft.cmd", "make-voice.cmd", "render-maps.cmd", "keep-awake.cmd", "install-app.cmd", "write-script.cmd", "start-live.cmd", "forget-key.cmd",
 ];
