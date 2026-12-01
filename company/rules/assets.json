@@ -1,0 +1,11 @@
+{
+  "note": "Asset and license registry (playbook R1 and section 12.1). Every font, map data, image, music or sound used in a video is listed here with its source and license. Videos record which entries they used.",
+  "assets": [
+    { "id": "font-cinzel", "kind": "font", "name": "Cinzel", "file": "assets/fonts/Cinzel.ttf", "source": "Google Fonts (from the Battle Atlas project backup)", "license": "SIL Open Font License 1.1", "added": "2026-11-29", "usableInVideo": true },
+    { "id": "font-oswald", "kind": "font", "name": "Oswald", "file": "assets/fonts/Oswald.ttf", "source": "Google Fonts (from the Battle Atlas project backup)", "license": "SIL Open Font License 1.1", "added": "2026-11-29", "usableInVideo": true },
+    { "id": "font-myanmar-text", "kind": "font", "name": "Myanmar Text", "file": "(Windows system font)", "source": "Microsoft Windows", "license": "Windows font: use in rendered video output; not redistributed", "added": "2026-12-01", "usableInVideo": true },
+    { "id": "map-relief-korea", "kind": "map", "name": "Relief map Liaodong / northern Korea", "file": "assets/maps/korea-tex.jpg, korea-height.png", "source": "Battle Atlas project backup (dem.npy, land.geojson, rivers.geojson)", "license": "Owner's project data; underlying sources to be confirmed (owner)", "added": "2026-11-29", "usableInVideo": true },
+    { "id": "map-east-asia", "kind": "map", "name": "East Asia, southern Korea and world maps", "file": "assets/maps/eastasia-tex.jpg, korea-south-tex.jpg, world.jpg", "source": "Built from land.geojson and rivers.geojson in the Battle Atlas project backup", "license": "Owner's project data; underlying sources to be confirmed (owner)", "added": "2026-11-29", "usableInVideo": true },
+    { "id": "voice-windows", "kind": "voice", "name": "Windows built-in English voice", "file": "(System.Speech)", "source": "Microsoft Windows", "license": "Test drafts only; never in a posted video", "added": "2026-11-30", "usableInVideo": false }
+  ]
+}

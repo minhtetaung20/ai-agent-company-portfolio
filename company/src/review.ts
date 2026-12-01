@@ -1,0 +1,219 @@
+// Owner review. Every finished video goes to the owner at least one day before it is due to be posted.
+// The owner watches it and presses Approve, or Reject with a reason. A rejection becomes a lesson for the
+// agents (lessons.ts) and a revision request for the script desk with the owner's words, so the next
+// version is fixed. Nothing here posts anything: posting stays with the owner until the handover
+// (playbook section 13). Append-only log: data/reviews.jsonl.
+
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { addLesson, LESSON_AREAS, type LessonArea } from "./lessons.ts";
+import { buildPackage, captionFor, scriptSections } from "./packages.ts";
+
+export const PLATFORMS = { tiktok: "TikTok", youtube_shorts: "YouTube Shorts", youtube: "YouTube", facebook: "Facebook" } as const;
+export type Platform = keyof typeof PLATFORMS;
+
+export type ReviewPackage = {
+  id: string;
+  requestId: string;
+  platform: Platform;
+  publishAt: string; // Japan time, YYYY-MM-DDTHH:MM
+  video: string; // file name in content/battle-atlas/drafts
+  caption: string;
+  checks: string[];
+  createdAt: string;
+};
+
+const SCRIPT_AREAS: LessonArea[] = ["script", "facts", "subtitles", "caption", "length", "other"];
+
+export type ReviewDecision = { id: string; decision: "approved" | "rejected"; reason: string; areas: LessonArea[]; time: string };
+
+type ReviewRecord = ({ type: "package" } & ReviewPackage) | ({ type: "decision" } & ReviewDecision);
+
+export type ReviewView = ReviewPackage & {
+  status: "waiting" | "approved" | "rejected";
+  dueAt: string; // Japan time, one day before publishAt
+  late: boolean; // sent to the owner after the review deadline
+  decision?: ReviewDecision;
+};
+
+export class ReviewError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ReviewError";
+  }
+}
+
+const ID = /^[a-z0-9][a-z0-9-]{0,59}$/;
+const JST = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
+
+export function reviewsFile(dataDir: string): string {
+  return join(dataDir, "reviews.jsonl");
+}
+
+export function draftsDir(dataDir: string): string {
+  return join(dataDir, "..", "..", "content", "battle-atlas", "drafts");
+}
+
+function readRecords(dataDir: string): ReviewRecord[] {
+  const file = reviewsFile(dataDir);
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8").split("\n").filter((l) => l.trim() !== "").map((l) => JSON.parse(l) as ReviewRecord);
+}
+
+function append(dataDir: string, record: ReviewRecord): void {
+  mkdirSync(dataDir, { recursive: true });
+  appendFileSync(reviewsFile(dataDir), `${JSON.stringify(record)}\n`, "utf8");
+}
+
+// The owner reviews in the evening of the day before posting (Japan time), whatever the posting hour:
+// the video is ready by 18:00 and the decision is due by 22:00. A 06:00 or 09:00 post would otherwise have
+// its review deadline in the early morning.
+export const REVIEW_READY_BY = "18:00";
+export const REVIEW_DUE_BY = "22:00";
+
+export function dayBefore(publishAt: string): string {
+  return msToJst(jstToMs(`${publishAt.slice(0, 10)}T12:00`) - 24 * 3600 * 1000).slice(0, 10);
+}
+export function reviewDeadlines(publishAt: string): { readyBy: string; dueBy: string } {
+  const day = dayBefore(publishAt);
+  return { readyBy: `${day}T${REVIEW_READY_BY}`, dueBy: `${day}T${REVIEW_DUE_BY}` };
+}
+
+// Japan time string <-> UTC milliseconds
+export function jstToMs(value: string): number {
+  return Date.parse(`${value}:00+09:00`);
+}
+export function msToJst(ms: number): string {
+  return new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 16);
+}
+
+export function reviewViews(dataDir: string, now = new Date()): ReviewView[] {
+  const views = new Map<string, ReviewView>();
+  for (const r of readRecords(dataDir)) {
+    if (r.type === "package") {
+      const { type: _t, ...pkg } = r;
+      const { readyBy, dueBy } = reviewDeadlines(pkg.publishAt);
+      views.set(pkg.id, { ...pkg, status: "waiting", dueAt: dueBy, late: Date.parse(pkg.createdAt) > jstToMs(readyBy) });
+    } else {
+      const view = views.get(r.id);
+      if (view) {
+        const { type: _t, ...decision } = r;
+        view.status = decision.decision;
+        view.decision = decision;
+      }
+    }
+  }
+  void now;
+  return [...views.values()].sort((a, b) => a.publishAt.localeCompare(b.publishAt));
+}
+
+// Sends a finished video to the owner for review.
+export function createPackage(dataDir: string, input: { requestId: string; platform: string; publishAt: string; caption: string; checks?: string[] }, now = new Date()): ReviewView {
+  if (!ID.test(input.requestId)) throw new ReviewError("Bad video id.");
+  if (!Object.hasOwn(PLATFORMS, input.platform)) throw new ReviewError("Pick a platform.");
+  if (!JST.test(input.publishAt) || Number.isNaN(jstToMs(input.publishAt))) throw new ReviewError("The posting time must be a date and time.");
+  if (jstToMs(input.publishAt) <= now.getTime()) throw new ReviewError("The posting time must be in the future.");
+  const caption = input.caption.replace(/\r/g, "").trim();
+  if (caption.length > 2200) throw new ReviewError("The caption is too long (at most 2,200 characters).");
+  // the Facebook version is the Burmese one (playbook section 1)
+  const video = input.platform === "facebook" ? `${input.requestId}.my.mp4` : `${input.requestId}.mp4`;
+  const file = join(draftsDir(dataDir), video);
+  if (!existsSync(file)) throw new ReviewError(input.platform === "facebook" ? "Make the Burmese draft video first." : "Make the draft video first.");
+  const views = reviewViews(dataDir, now);
+  if (views.some((v) => v.requestId === input.requestId && v.platform === input.platform && v.status === "waiting")) throw new ReviewError("This video is already waiting for review on that platform.");
+  const n = views.filter((v) => v.requestId === input.requestId).length + 1;
+  const pkg: ReviewPackage = {
+    id: `${input.requestId}-${input.platform.replace(/_/g, "-")}-${n}`.slice(0, 60),
+    requestId: input.requestId,
+    platform: input.platform as Platform,
+    publishAt: input.publishAt,
+    video,
+    caption,
+    checks: (input.checks ?? []).slice(0, 20).map((c) => c.slice(0, 200)),
+    createdAt: now.toISOString(),
+  };
+  append(dataDir, { type: "package", ...pkg });
+  return reviewViews(dataDir, now).find((v) => v.id === pkg.id)!;
+}
+
+// Records the owner's decision. A rejection needs a reason; it becomes a lesson per chosen area and a
+// revision request (when the original script request is found) carrying the owner's words.
+export function decide(dataDir: string, id: string, decision: "approved" | "rejected", reason: string, areas: string[], now = new Date()): { view: ReviewView; revision?: string } {
+  const view = reviewViews(dataDir, now).find((v) => v.id === id);
+  if (view === undefined) throw new ReviewError("That review was not found.");
+  if (view.status !== "waiting") throw new ReviewError("That video was already decided.");
+  const text = reason.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 600);
+  const picked = areas.filter((a): a is LessonArea => (LESSON_AREAS as readonly string[]).includes(a));
+  if (decision === "rejected") {
+    if (text.length < 3) throw new ReviewError("Please write why, so the company can fix it.");
+    if (picked.length === 0) picked.push("other");
+  }
+  append(dataDir, { type: "decision", id, decision, reason: text, areas: decision === "rejected" ? picked : [], time: now.toISOString() });
+  let revision: string | undefined;
+  if (decision === "approved") buildPackage(dataDir, { ...view, status: "approved" });
+  if (decision === "rejected") {
+    for (const area of picked) addLesson(dataDir, { source: "owner", area, text, from: id }, now);
+    // A new script is only written when the script itself is at fault. Pictures and voice are fixed by
+    // the lessons and the next render, not by paying for a new script.
+    if (picked.some((a) => SCRIPT_AREAS.includes(a))) revision = writeRevision(dataDir, view.requestId, text);
+  }
+  return { view: reviewViews(dataDir, now).find((v) => v.id === id)!, ...(revision ? { revision } : {}) };
+}
+
+// The script request again, under a new id, with the owner's feedback added to the notes.
+function writeRevision(dataDir: string, requestId: string, reason: string): string | undefined {
+  const base = requestId.replace(/-r\d+$/, "");
+  const source = join(dataDir, "script-requests", `${requestId}.json`);
+  if (!existsSync(source)) return undefined;
+  let request: Record<string, unknown>;
+  try {
+    request = JSON.parse(readFileSync(source, "utf8")) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+  let n = 1;
+  while (existsSync(join(dataDir, "script-requests", `${base}-r${n}.json`))) n += 1;
+  const id = `${base}-r${n}`.slice(0, 60);
+  const notes = `${String(request.facts ?? "")}\nOwner feedback on the last version (fix this): ${reason}`.trim().slice(-3000);
+  writeFileSync(join(dataDir, "script-requests", `${id}.json`), `${JSON.stringify({ ...request, requestId: id, facts: notes }, null, 2)}\n`, "utf8");
+  return id;
+}
+
+export function videoFile(dataDir: string, id: string): string | undefined {
+  const view = reviewViews(dataDir).find((v) => v.id === id);
+  if (view === undefined) return undefined;
+  const file = join(draftsDir(dataDir), view.video);
+  return existsSync(file) && statSync(file).isFile() ? file : undefined;
+}
+
+// What the Today page and the Chief should say about reviews.
+export function reviewSummary(dataDir: string, now = new Date()): { waiting: number; dueSoon: ReviewView[]; overdue: ReviewView[] } {
+  const waiting = reviewViews(dataDir, now).filter((v) => v.status === "waiting");
+  const nowMs = now.getTime();
+  return {
+    waiting: waiting.length,
+    dueSoon: waiting.filter((v) => jstToMs(v.dueAt) >= nowMs),
+    overdue: waiting.filter((v) => jstToMs(v.dueAt) < nowMs),
+  };
+}
+
+
+// ---- automatic review packages (the daily run) ----
+
+// Caption and hashtags from the written script package, per platform (Burmese on Facebook).
+export function scriptCaption(dataDir: string, requestId: string, platform = "tiktok"): string {
+  return captionFor(platform, scriptSections(dataDir, requestId));
+}
+
+// Posting slot: the first day whose review evening (the day before, ready by 18:00) is still ahead, at the
+// channel's hour (playbook 2.2: Battle Atlas TikTok 08:00-13:00, Facebook Myanmar 21:30-23:30 Japan time).
+export function nextSlot(now: Date, hour = 9, minute = 0): string {
+  const day = new Date(now.getTime() + 9 * 3600 * 1000);
+  for (let i = 1; i < 10; i += 1) {
+    const d = new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + i));
+    const candidate = `${d.toISOString().slice(0, 10)}T${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+    if (jstToMs(reviewDeadlines(candidate).readyBy) >= now.getTime()) return candidate;
+  }
+  return msToJst(now.getTime() + 2 * 86400 * 1000);
+}

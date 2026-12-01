@@ -1,0 +1,59 @@
+# Windows Credential Manager helper for the live text-run key (owner decision D-036).
+# The key is stored as a Generic credential named "capy-company/text-run-key" for this Windows user only.
+# Windows encrypts it with the user's login (DPAPI). It is never written to the repository, a log or the screen.
+
+$CapyCredentialTarget = "capy-company/text-run-key"
+
+if (-not ("CapyCred" -as [type])) {
+  Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class CapyCred {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  struct CREDENTIAL {
+    public int Flags; public int Type; public string TargetName; public string Comment;
+    public System.Runtime.InteropServices.ComTypes.FILETIME LastWritten;
+    public int CredentialBlobSize; public IntPtr CredentialBlob; public int Persist;
+    public int AttributeCount; public IntPtr Attributes; public string TargetAlias; public string UserName;
+  }
+  [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern bool CredReadW(string target, int type, int flags, out IntPtr cred);
+  [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern bool CredWriteW(ref CREDENTIAL cred, int flags);
+  [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern bool CredDeleteW(string target, int type, int flags);
+  [DllImport("advapi32.dll")]
+  static extern void CredFree(IntPtr cred);
+  const int GENERIC = 1;
+  const int PERSIST_LOCAL_MACHINE = 2;
+  public static string Read(string target) {
+    IntPtr p;
+    if (!CredReadW(target, GENERIC, 0, out p)) return null;
+    try {
+      CREDENTIAL c = (CREDENTIAL)Marshal.PtrToStructure(p, typeof(CREDENTIAL));
+      if (c.CredentialBlobSize <= 0 || c.CredentialBlob == IntPtr.Zero) return null;
+      return Marshal.PtrToStringUni(c.CredentialBlob, c.CredentialBlobSize / 2);
+    } finally { CredFree(p); }
+  }
+  public static void Write(string target, string secret) {
+    byte[] bytes = System.Text.Encoding.Unicode.GetBytes(secret);
+    CREDENTIAL c = new CREDENTIAL();
+    c.Type = GENERIC; c.TargetName = target; c.Persist = PERSIST_LOCAL_MACHINE; c.UserName = "owner";
+    c.CredentialBlobSize = bytes.Length;
+    c.CredentialBlob = Marshal.AllocHGlobal(bytes.Length);
+    try {
+      Marshal.Copy(bytes, 0, c.CredentialBlob, bytes.Length);
+      if (!CredWriteW(ref c, 0)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    } finally {
+      for (int i = 0; i < bytes.Length; i++) { Marshal.WriteByte(c.CredentialBlob, i, 0); bytes[i] = 0; }
+      Marshal.FreeHGlobal(c.CredentialBlob);
+    }
+  }
+  public static bool Delete(string target) { return CredDeleteW(target, GENERIC, 0); }
+}
+"@
+}
+
+function Get-CapyStoredKey { [CapyCred]::Read($CapyCredentialTarget) }
+function Set-CapyStoredKey([string]$key) { [CapyCred]::Write($CapyCredentialTarget, $key) }
+function Remove-CapyStoredKey { [CapyCred]::Delete($CapyCredentialTarget) }

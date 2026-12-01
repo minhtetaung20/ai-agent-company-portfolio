@@ -1,0 +1,2662 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { resolveLogPath } from "./cli.ts";
+import { recordOwnerDecision } from "./decisions.ts";
+import { cardState, taskClosed } from "./desk.ts";
+import {
+  CAPY_CHAPTER_1,
+  CAPY_CHAPTERS_CHANNEL,
+  CAPY_DOOR_LABEL,
+  CAPY_DOOR_STORY,
+  CAPY_PILOT_STAGES,
+  CAPY_PROLOGUE,
+  CAPY_SERIES_BIBLE,
+  capyEpisodeTask,
+  capyPilotReady,
+  missingPublishedEpisodes,
+  nextUnpublishedEpisode,
+  prepareCapyPilot,
+  recordPublishedEpisodes,
+} from "./capy-pilot.ts";
+import {
+  recordCharacterReference,
+  recordCharacterVoice,
+  recordExternalSpend,
+  recordProviderConstraint,
+} from "./ledger.ts";
+import { ANTHROPIC_MODEL } from "./anthropic-text.ts";
+import {
+  channelRemainingCents,
+  currentTextQuote,
+  finishTextRun,
+  latestBible,
+  latestTarget,
+  openTextRun,
+  recordEpisodeTarget,
+  recordSeriesBible,
+  registerChannel,
+  textRemainingMicros,
+  textSpentMicros,
+  episodeCeiling,
+  requestAnotherPaidAttempt,
+  retryChoices,
+  settleProductionDecision,
+  submitVideo,
+  type RetryKind,
+} from "./content-office.ts";
+import {
+  officeChannelConfirmationPage,
+  officeConfirmationPage,
+  officeEpisodeUpdatePage,
+  officeGoalConfirmationPage,
+  officeLedgerConfirmationPage,
+  officeLoadingPage,
+  officeMessagePage,
+  officeOnboardingConfirmationPage,
+  officePage,
+  officeRetryConfirmationPage,
+  officeTextRunPage,
+  officeVideoConfirmationPage,
+  liveOfficePage,
+  type OfficeBibleForm,
+  type OfficeDecision,
+  type OfficeLedgerConfirmation,
+  type OfficeLedgerKind,
+  type OfficeLedgerToken,
+  type OfficeOnboarding,
+  type OfficeRetryToken,
+  type OfficeReviewToken,
+  type OfficeTextRunReview,
+} from "./office-page.ts";
+import { textSecretConfigured } from "./text-agent.ts";
+import {
+  EPISODE_TEXT_CEILING,
+  formatCents,
+  moneyFromMicros,
+  parseMicros,
+  quoteTextRun,
+  textRunComplete,
+  textRunMode,
+  textRunNeedsTarget,
+} from "./text-run.ts";
+import { normalizeBrief, normalizeEpisodeNumber, normalizeTitle } from "./validate.ts";
+import { EPISODE_BRIEF_LIMIT, EPISODE_NUMBER_MAX, EPISODE_TITLE_LIMIT, SERIES_BIBLE_LIMIT } from "./types.ts";
+import { acceptGoal } from "./orchestrator.ts";
+import { officeSnapshot } from "./snapshot.ts";
+import { officeSceneModel } from "./robot-state.ts";
+import { readAll, StoreError } from "./store.ts";
+import { DeskError, ownerToday, readDesk, renderPostingDesk } from "./posting-desk.ts";
+import { renderScriptList, renderScriptPackage, scriptPaths } from "./script-page.ts";
+import { renderTodayPage, todaySummary, type TodaySummary } from "./today.ts";
+import { readStoryboard, renderStoryboardPage, renderStudioList, studioPaths, type MapStatus } from "./video-studio.ts";
+import { placeFrom, weatherWatcher, type WeatherFetch } from "./weather.ts";
+import { backupData, healthChecks, recentErrors, recordError, renderHealthPage } from "./health.ts";
+import { BudgetError, budgetStatus, renderBudgetPage, setMonthlyBudget } from "./budget.ts";
+import { LessonError, setLessonActive } from "./lessons.ts";
+import { ReviewError, createPackage, decide, nextSlot, reviewSummary, reviewViews, scriptCaption, videoFile } from "./review.ts";
+import { renderLessonsPage, renderReviewPage } from "./review-page.ts";
+import { loadRules, releaseGate } from "./rules.ts";
+import { readTimeline, voicePaths } from "./voice.ts";
+import { audioAssetFile, audioPlan, draftAssets, recordDraftAssets, renderAssetsPage } from "./assets.ts";
+import { calendarRows, renderCalendarPage } from "./calendar.ts";
+import { renderReportPage, weeklyReport } from "./report.ts";
+import { scriptSections } from "./packages.ts";
+import { AnalyticsError, analyticsDue, analyze, parseRetention, parseRetentionCsv, recordMetrics } from "./analytics.ts";
+import { renderAnalyticsPage } from "./analytics-page.ts";
+import { InboxError, addComments, decideReply, inboxItems } from "./inbox.ts";
+import { renderInboxPage } from "./inbox-page.ts";
+import { DRAFT_SCRIPT, MapSpecError, RENDER_BODY_LIMIT, RENDER_SCRIPT, assetFile, draftInfo, recordRenderStatus, listRenders, mapPaths, readMapSpec, renderDraftPage, renderMapPage, saveDraft, saveRender, type DraftBoard } from "./map-render.ts";
+import { talkToChief } from "./chief.ts";
+import { renderChiefPage } from "./chief-page.ts";
+import { moneySummary, renderMoneyPage, type MoneySummary } from "./money.ts";
+import { liveKey } from "./text-run.ts";
+import { dirname, join } from "node:path";
+import type { ApprovalRequest, LogRecord } from "./types.ts";
+
+const SCENE_FILE = fileURLToPath(new URL("../public/office-scene.js", import.meta.url));
+const APP_ICON = fileURLToPath(new URL("../../assets/app/app-icon.png", import.meta.url));
+const THREE_MODULE = fileURLToPath(new URL("../node_modules/three/build/three.module.js", import.meta.url));
+const THREE_CORE = fileURLToPath(new URL("../node_modules/three/build/three.core.js", import.meta.url));
+const STATIC_CACHE = new Map<string, string>();
+
+let ICON_CACHE: Buffer | undefined;
+
+// The app icon, used as the window and taskbar icon of the desktop app.
+function appIcon(): HttpResult {
+  if (ICON_CACHE === undefined) {
+    if (!existsSync(APP_ICON)) {
+      return { status: 404, body: officeMessagePage("The app icon is missing.", "missing") };
+    }
+    ICON_CACHE = readFileSync(APP_ICON);
+  }
+  return { status: 200, body: ICON_CACHE, contentType: "image/png" };
+}
+
+function staticFile(filePath: string): HttpResult {
+  let body = STATIC_CACHE.get(filePath);
+  if (body === undefined) {
+    if (!existsSync(filePath)) {
+      return { status: 404, body: officeMessagePage("The office scene is missing.", "missing") };
+    }
+    body = readFileSync(filePath, "utf8");
+    STATIC_CACHE.set(filePath, body);
+  }
+  return { status: 200, body, contentType: "text/javascript; charset=utf-8" };
+}
+
+export const TOKEN_TTL_MS = 10 * 60 * 1000;
+const DECISION_BODY_LIMIT = 4096;
+// Two 280-character fields can percent-encode past 4 KB. 8192 still covers that pair.
+export const GOAL_BODY_LIMIT = 8192;
+export const CHANNEL_BODY_LIMIT = 32768;
+const VIDEO_BODY_LIMIT = 8192;
+const RETRY_BODY_LIMIT = 4096;
+const PILOT_BODY_LIMIT = 4096;
+// Room for a 1,200-character bible even when every character is percent-encoded UTF-8.
+const BIBLE_BODY_LIMIT = 16384;
+// Room for a 1,500-character brief even when every character is percent-encoded UTF-8 (up to 12 bytes each).
+const TEXT_BODY_LIMIT = 20480;
+const LEDGER_BODY_LIMIT = 8192;
+const LOOPBACK_HOST = "127.0.0.1";
+const NOT_RECORDED = "The decision was not recorded.";
+const NOT_GOAL = "The goal was not recorded.";
+const NOT_CHANNEL = "The channel was not recorded.";
+const NOT_VIDEO = "The video was not recorded.";
+const NOT_RETRY = "The paid attempt was not recorded.";
+const NOT_PILOT = "The Capy pilot was not recorded.";
+const NOT_BIBLE = `The series bible was not saved. Enter 1 to ${SERIES_BIBLE_LIMIT} characters of plain text.`;
+const BIBLE_RECORDED = "Series bible saved. Roles that depend on it will run again. No provider was called.";
+const PILOT_RECORDED = "Capy Chapters recorded locally. No provider was called.";
+const NOT_TEXT = "The text run was not recorded.";
+const TEXT_RECORDED = "Mock text run recorded. Claude was not called.";
+const TEXT_LIVE_RECORDED = "Live text run recorded. Claude wrote all eight sections. No image, voice, video, or publishing provider was called.";
+const TEXT_STOPPED = "Text run stopped. Completed local artifacts were kept. No retry was made.";
+const TEXT_TRUNCATED = "Text run failed: truncated. Earlier artifacts were kept. No retry was made.";
+const TEXT_REJECTED = "Text run rejected. No provider was called.";
+const TEXT_CHANGED = "The episode, the brief, or the quote changed after you reviewed it. Nothing was approved. Open the review page again.";
+const TEXT_NO_TARGET = "A text run needs a saved episode number, title, and brief, and an episode whose text run is not complete. Nothing was approved.";
+const NOT_TARGET = `The episode was not saved. Enter a chapter number from 1 to ${EPISODE_NUMBER_MAX}, a one-line title of 1 to ${EPISODE_TITLE_LIMIT} characters, and a brief of 1 to ${EPISODE_BRIEF_LIMIT} characters.`;
+const EPISODES_RECORDED = "Published episodes recorded in the channel. No provider was called.";
+const NOT_LEDGER = "The ledger entry was not recorded.";
+const LEDGER_RECORDED = "Ledger entry recorded. No provider was called.";
+const ALREADY_DECIDED = "A second approval of a completed or decided task was rejected.";
+const ALREADY_RECEIVED = "This task was already received.";
+const GOAL_RECORDED = "Goal recorded.";
+const CHANNEL_RECORDED = "Channel recorded.";
+const VIDEO_RECORDED = "Video recorded.";
+const ATTEMPT_RECORDED = "Another attempt is waiting for approval.";
+const NO_LONGER_PENDING = "This request is no longer pending.";
+const TEXT_LIMIT = 280;
+const UNREADABLE = "The office log cannot be read.";
+const MALFORMED = "The office log is malformed.";
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const CHANNEL_ID_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+const MONEY_PATTERN = /^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/;
+const ALLOWED_FIELDS = ["requestId", "decision", "stage", "csrfToken"] as const;
+const ALLOWED_GOAL_FIELDS = ["taskId", "description", "stage", "csrfToken"] as const;
+const ALLOWED_CHANNEL_FIELDS = [
+  "channelId",
+  "name",
+  "audience",
+  "style",
+  "language",
+  "platform",
+  "budgetAmount",
+  "budgetCurrency",
+  "publishingRules",
+  "stage",
+  "csrfToken",
+] as const;
+const ALLOWED_VIDEO_FIELDS = ["channelId", "taskId", "description", "stage", "csrfToken"] as const;
+const ALLOWED_RETRY_FIELDS = ["taskId", "kind", "stage", "csrfToken"] as const;
+const ALLOWED_BIBLE_FIELDS = ["stage", "csrfToken", "channelId", "text"] as const;
+const ALLOWED_SPEND_FIELDS = ["kind", "stage", "csrfToken", "channelId", "provider", "credits", "jpyAmount", "spentOn", "output", "outcome"] as const;
+const ALLOWED_REFERENCE_FIELDS = ["kind", "stage", "csrfToken", "channelId", "name", "providerJobId", "model"] as const;
+const ALLOWED_VOICE_FIELDS = ["kind", "stage", "csrfToken", "channelId", "name", "voice"] as const;
+const ALLOWED_CONSTRAINT_FIELDS = ["kind", "stage", "csrfToken", "channelId", "text"] as const;
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const DECIMAL_PATTERN = /^(?:0|[1-9]\d*)(?:\.\d+)?$/;
+
+type Stage = "review" | "commit";
+
+type DecisionForm = {
+  requestId: string;
+  decision: OfficeDecision;
+  stage: Stage;
+  csrfToken: string;
+};
+
+type StoredToken = {
+  requestId: string;
+  decision: OfficeDecision;
+  stage: Stage;
+  expiresAt: number;
+};
+
+type GoalForm = {
+  taskId: string;
+  description: string;
+  stage: Stage;
+  csrfToken: string;
+};
+
+type StoredGoalToken = {
+  taskId: string;
+  description: string;
+  stage: Stage;
+  expiresAt: number;
+};
+
+type ChannelForm = {
+  channelId: string;
+  name: string;
+  audience: string;
+  style: string;
+  language: string;
+  platform: string;
+  budgetAmount: string;
+  budgetCurrency: string;
+  publishingRules: string;
+  stage: Stage;
+  csrfToken: string;
+};
+
+type StoredChannelToken = ChannelForm & { expiresAt: number };
+
+type VideoForm = {
+  channelId: string;
+  taskId: string;
+  description: string;
+  stage: Stage;
+  csrfToken: string;
+};
+
+type StoredVideoToken = VideoForm & { expiresAt: number };
+
+type RetryForm = {
+  taskId: string;
+  kind: RetryKind;
+  stage: Stage;
+  csrfToken: string;
+};
+
+type StoredRetryToken = RetryForm & { expiresAt: number };
+
+type OnboardingForm = {
+  stage: Stage;
+  csrfToken: string;
+};
+
+type TextDecision = "review" | "target" | "approved" | "rejected";
+
+type TextRunForm = {
+  stage: Stage;
+  decision: TextDecision;
+  csrfToken: string;
+  episodeNumber?: string;
+  episodeTitle?: string;
+  brief?: string;
+};
+
+// An approve or reject token remembers the package the owner saw, so a changed brief or quote
+// between review and decision is refused instead of approving something not shown.
+type StoredTextToken = { stage: Stage; decision: TextDecision; csrfToken: string; packageId?: string; expiresAt: number };
+
+type StoredOnboardingToken = OnboardingForm & { expiresAt: number };
+
+type BibleForm = { stage: Stage; csrfToken: string; channelId: string; text: string };
+
+// A bible token is tied to one channel.
+type StoredBibleToken = { stage: Stage; csrfToken: string; channelId: string; expiresAt: number };
+
+type LedgerForm = OfficeLedgerConfirmation & { stage: Stage };
+
+type StoredLedgerToken = LedgerForm & { expiresAt: number };
+
+type HttpResult = {
+  status: number;
+  body: string | Buffer;
+  location?: string;
+  contentType?: string;
+};
+
+export type RunningOfficeServer = {
+  host: typeof LOOPBACK_HOST;
+  port: number;
+  origin: string;
+  close: () => Promise<void>;
+};
+
+export type OfficeServerOptions = {
+  filePath: string;
+  now?: () => Date;
+  opening?: Promise<void>;
+  onListening?: (running: RunningOfficeServer) => void;
+  env?: Readonly<Record<string, string | undefined>>;
+  // A fixed loopback port for the desktop app shortcut. 0 or missing picks a free port.
+  port?: number;
+  // How the weather is fetched. Missing means no weather (tests); the CLI entry passes the platform fetch.
+  weatherFetch?: WeatherFetch;
+};
+
+export async function startOfficeServer(options: OfficeServerOptions): Promise<RunningOfficeServer> {
+  const filePath = options.filePath;
+  const now = options.now ?? ((): Date => new Date());
+  const env = options.env ?? process.env;
+  if (!existsSync(filePath)) {
+    throw new Error("cannot read file");
+  }
+  try {
+    readAll(filePath);
+  } catch {
+    throw new Error("cannot read file");
+  }
+
+  const weatherPlace = placeFrom(env, filePath);
+  const weather = weatherWatcher(weatherPlace, options.weatherFetch, now);
+  // A copy of the data files once a day, checked at start and every six hours.
+  const backupNow = (): void => {
+    try {
+      backupData(filePath, ownerToday(now()));
+    } catch (error) {
+      recordError(filePath, "daily backup", error, now());
+    }
+  };
+  backupNow();
+  const backupTimer = setInterval(backupNow, 6 * 3600 * 1000);
+  backupTimer.unref();
+  const health = () => healthChecks({
+    eventLog: filePath,
+    keyConfigured: textSecretConfigured(env),
+    textMode: textRunMode(env),
+    weather: weather.current(),
+    weatherPlace: weatherPlace !== null,
+    sceneFile: SCENE_FILE,
+    today: ownerToday(now()),
+    now: now(),
+  });
+  const tokens = new Map<string, StoredToken>();
+  const chiefTokens = new Map<string, number>();
+  const budgetTokens = new Map<string, number>();
+  const reviewTokens = new Map<string, number>();
+  const renderTokens = new Map<string, { id: string; expiresAt: number }>();
+  const goalTokens = new Map<string, StoredGoalToken>();
+  const channelTokens = new Map<string, StoredChannelToken>();
+  const videoTokens = new Map<string, StoredVideoToken>();
+  const retryTokens = new Map<string, StoredRetryToken>();
+  const onboardingTokens = new Map<string, StoredOnboardingToken>();
+  const bibleTokens = new Map<string, StoredBibleToken>();
+  const textTokens = new Map<string, StoredTextToken>();
+  const ledgerTokens = new Map<string, StoredLedgerToken>();
+  let pendingNotice: string | undefined;
+  let ready = false;
+  let tail: Promise<void> = Promise.resolve();
+
+  const server = createServer((request, response) => {
+    void handle(request, response).catch((error: unknown) => {
+      recordError(filePath, `${request.method ?? "?"} ${(request.url ?? "").split("?")[0]}`, error, now());
+      if (!response.headersSent) {
+        send(response, { status: 400, body: officeMessagePage(NOT_RECORDED, "error") });
+      }
+    });
+  });
+
+  let port = 0;
+  let origin = "";
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(options.port ?? 0, "127.0.0.1", () => {
+      const address = server.address();
+      if (address === null || typeof address === "string" || address.address !== "127.0.0.1") {
+        server.close();
+        reject(new Error("loopback bind failed"));
+        return;
+      }
+      port = address.port;
+      origin = `http://127.0.0.1:${port}`;
+      server.removeListener("error", reject);
+      server.on("error", () => undefined);
+      resolve();
+    });
+  });
+
+  const running: RunningOfficeServer = {
+    host: LOOPBACK_HOST,
+    port,
+    origin,
+    close: () => new Promise((resolve, reject) => {
+      weather.stop();
+      clearInterval(backupTimer);
+      server.close((error) => {
+        if (error !== undefined) {
+          reject(error);
+          return;
+        }
+        resolve();
+      });
+    }),
+  };
+  if (options.opening === undefined) {
+    ready = true;
+  }
+  options.onListening?.(running);
+  if (options.opening !== undefined) {
+    await options.opening;
+    ready = true;
+  }
+  return running;
+
+  function exclusive<T>(work: () => T): Promise<T> {
+    const result = tail.then(work);
+    tail = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  function issue(requestId: string, decision: OfficeDecision, stage: Stage): string {
+    const csrfToken = randomBytes(32).toString("base64url");
+    tokens.set(csrfToken, {
+      requestId,
+      decision,
+      stage,
+      expiresAt: now().getTime() + TOKEN_TTL_MS,
+    });
+    return csrfToken;
+  }
+
+  function issueGoal(stage: Stage, taskId: string, description: string): string {
+    const csrfToken = randomBytes(32).toString("base64url");
+    goalTokens.set(csrfToken, {
+      taskId,
+      description,
+      stage,
+      expiresAt: now().getTime() + TOKEN_TTL_MS,
+    });
+    return csrfToken;
+  }
+
+  function issueChannel(form: Omit<ChannelForm, "csrfToken">): string {
+    const csrfToken = randomBytes(32).toString("base64url");
+    channelTokens.set(csrfToken, { ...form, csrfToken, expiresAt: now().getTime() + TOKEN_TTL_MS });
+    return csrfToken;
+  }
+
+  function issueVideo(form: Omit<VideoForm, "csrfToken">): string {
+    const csrfToken = randomBytes(32).toString("base64url");
+    videoTokens.set(csrfToken, { ...form, csrfToken, expiresAt: now().getTime() + TOKEN_TTL_MS });
+    return csrfToken;
+  }
+
+  function issueLedger(form: Omit<LedgerForm, "csrfToken">): string {
+    const csrfToken = randomBytes(32).toString("base64url");
+    ledgerTokens.set(csrfToken, { ...form, csrfToken, expiresAt: now().getTime() + TOKEN_TTL_MS });
+    return csrfToken;
+  }
+
+  function issueRetry(taskId: string, kind: RetryKind, stage: Stage): string {
+    const csrfToken = randomBytes(32).toString("base64url");
+    retryTokens.set(csrfToken, { taskId, kind, stage, csrfToken, expiresAt: now().getTime() + TOKEN_TTL_MS });
+    return csrfToken;
+  }
+
+  function issueBible(channelId: string): string {
+    const csrfToken = randomBytes(32).toString("base64url");
+    bibleTokens.set(csrfToken, { stage: "commit", csrfToken, channelId, expiresAt: now().getTime() + TOKEN_TTL_MS });
+    return csrfToken;
+  }
+
+  function applyBible(form: BibleForm): HttpResult {
+    return applyBound(bibleTokens, form, NOT_BIBLE, (record) => {
+      try {
+        recordSeriesBible(filePath, { bibleId: randomUUID(), time: now().toISOString(), channelId: record.channelId, text: form.text });
+      } catch {
+        return { status: 400, body: officeMessagePage(NOT_BIBLE, "error") };
+      }
+      pendingNotice = BIBLE_RECORDED;
+      return { status: 303, body: officeMessagePage(BIBLE_RECORDED), location: "/" };
+    }, (record) => record.channelId === form.channelId);
+  }
+
+  // One bible form per channel: the saved bible, or for Capy Chapters the default text until one is saved.
+  function bibleForms(records: readonly LogRecord[]): OfficeBibleForm[] {
+    return records.flatMap((record) => {
+      if (record.recordType !== "channel") {
+        return [];
+      }
+      const saved = latestBible(records, record.channelId);
+      const fallback = record.channelId === CAPY_CHAPTERS_CHANNEL.channelId ? CAPY_SERIES_BIBLE : "";
+      return [{
+        channelId: record.channelId,
+        csrfToken: issueBible(record.channelId),
+        text: saved?.text ?? fallback,
+        bibleId: saved?.bibleId ?? "none",
+        saved: saved !== null,
+        limit: SERIES_BIBLE_LIMIT,
+      }];
+    });
+  }
+
+  function issueOnboarding(stage: Stage): string {
+    const csrfToken = randomBytes(32).toString("base64url");
+    onboardingTokens.set(csrfToken, { stage, csrfToken, expiresAt: now().getTime() + TOKEN_TTL_MS });
+    return csrfToken;
+  }
+
+  function issueText(stage: Stage, decision: TextDecision, packageId?: string): string {
+    const csrfToken = randomBytes(32).toString("base64url");
+    textTokens.set(csrfToken, {
+      stage,
+      decision,
+      csrfToken,
+      ...(packageId === undefined ? {} : { packageId }),
+      expiresAt: now().getTime() + TOKEN_TTL_MS,
+    });
+    return csrfToken;
+  }
+
+  function sweep(time: number): void {
+    for (const [csrfToken, record] of tokens) {
+      if (record.expiresAt <= time) {
+        tokens.delete(csrfToken);
+      }
+    }
+    for (const [csrfToken, record] of goalTokens) {
+      if (record.expiresAt <= time) {
+        goalTokens.delete(csrfToken);
+      }
+    }
+    for (const [csrfToken, record] of channelTokens) {
+      if (record.expiresAt <= time) {
+        channelTokens.delete(csrfToken);
+      }
+    }
+    for (const [csrfToken, record] of videoTokens) {
+      if (record.expiresAt <= time) {
+        videoTokens.delete(csrfToken);
+      }
+    }
+    for (const [csrfToken, record] of retryTokens) {
+      if (record.expiresAt <= time) {
+        retryTokens.delete(csrfToken);
+      }
+    }
+    for (const [csrfToken, record] of onboardingTokens) {
+      if (record.expiresAt <= time) {
+        onboardingTokens.delete(csrfToken);
+      }
+    }
+    for (const [csrfToken, record] of bibleTokens) {
+      if (record.expiresAt <= time) {
+        bibleTokens.delete(csrfToken);
+      }
+    }
+    for (const [csrfToken, record] of textTokens) {
+      if (record.expiresAt <= time) {
+        textTokens.delete(csrfToken);
+      }
+    }
+    for (const [csrfToken, record] of ledgerTokens) {
+      if (record.expiresAt <= time) {
+        ledgerTokens.delete(csrfToken);
+      }
+    }
+  }
+
+  function loadRecords(): { kind: "records"; records: LogRecord[] } | { kind: "missing" } | { kind: "malformed" } {
+    if (!existsSync(filePath)) {
+      return { kind: "missing" };
+    }
+    try {
+      return { kind: "records", records: readAll(filePath) };
+    } catch (error) {
+      return error instanceof StoreError ? { kind: "malformed" } : { kind: "missing" };
+    }
+  }
+
+  function renderOffice(live = true): HttpResult {
+    sweep(now().getTime());
+    const loaded = loadRecords();
+    if (loaded.kind === "missing") {
+      return { status: 404, body: officeMessagePage(UNREADABLE, "missing") };
+    }
+    if (loaded.kind === "malformed") {
+      return { status: 404, body: officeMessagePage(MALFORMED, "malformed") };
+    }
+    const records = loaded.records;
+    const reviewTokens: OfficeReviewToken[] = [];
+    for (const row of officeSnapshot(records)) {
+      if (!cardState(row).actionable) {
+        continue;
+      }
+      const pending = row.pendingRequest;
+      if (!Object.hasOwn(row, "pendingRequest") || pending === undefined) {
+        continue;
+      }
+      reviewTokens.push({
+        requestId: pending.requestId,
+        decision: "approved",
+        csrfToken: issue(pending.requestId, "approved", "review"),
+      });
+      reviewTokens.push({
+        requestId: pending.requestId,
+        decision: "rejected",
+        csrfToken: issue(pending.requestId, "rejected", "review"),
+      });
+    }
+    const retries: OfficeRetryToken[] = retryChoices(records).map((choice) => ({
+      taskId: choice.taskId,
+      kind: choice.kind,
+      csrfToken: issueRetry(choice.taskId, choice.kind, "review"),
+    }));
+    const notice = pendingNotice;
+    pendingNotice = undefined;
+    const page = officePage(records, {
+      reviewTokens,
+      goalToken: { csrfToken: issueGoal("review", "", "") },
+      channelToken: { csrfToken: issueChannel(blankChannel()) },
+      videoToken: { csrfToken: issueVideo({ channelId: "", taskId: "", description: "", stage: "review" }) },
+      retryTokens: retries,
+      ...(capyPilotReady(records) ? { onboarding: onboardingView(issueOnboarding("review")) } : {}),
+      ...(missingPublishedEpisodes(records).length > 0
+        ? { episodeUpdate: { csrfToken: issueOnboarding("review"), titles: missingPublishedEpisodes(records) } }
+        : {}),
+      ...(textRunOffer(records) ? { textRun: { csrfToken: issueText("review", "review") } } : {}),
+      textAdapter: textRunMode(env),
+      textSecret: textSecretConfigured(env) ? "configured" : "missing",
+      textRunMode: textRunMode(env),
+      ledgerTokens: ledgerReviewTokens(),
+      bibleForms: bibleForms(records),
+      doorMetaphor: { label: CAPY_DOOR_LABEL, story: CAPY_DOOR_STORY },
+      ...(notice === undefined ? {} : { notice }),
+    });
+    return {
+      status: 200,
+      body: live ? liveOfficePage(page) : page,
+    };
+  }
+
+  function renderState(): HttpResult {
+    const loaded = loadRecords();
+    if (loaded.kind !== "records") {
+      return { status: 404, body: "{\"error\":\"unavailable\"}", contentType: "application/json; charset=utf-8" };
+    }
+    return {
+      status: 200,
+      body: JSON.stringify({ ...officeSceneModel(loaded.records), summary: stateSummary(loaded.records), desk: deskState(), weather: weather.current(), health: healthSummary(), money: moneyState() }),
+      contentType: "application/json; charset=utf-8",
+    };
+  }
+
+  // Read-only numbers for the live dashboard: mode, the current episode and its text spend.
+  function stateSummary(records: readonly LogRecord[]): {
+    mode: string;
+    secret: string;
+    episode: { taskId: string; number: number; title: string } | null;
+    textSpentUsd: string;
+    ceilingUsd: string;
+    ceilingRaised: boolean;
+  } {
+    const saved = latestTarget(records);
+    const limit = saved === null ? null : episodeCeiling(records, saved.taskId);
+    return {
+      mode: textRunMode(env),
+      secret: textSecretConfigured(env) ? "configured" : "missing",
+      episode: saved === null ? null : { taskId: saved.taskId, number: saved.target.episodeNumber, title: saved.target.episodeTitle },
+      textSpentUsd: saved === null ? "0.000000" : microsToUsd(textSpentMicros(records, saved.taskId)),
+      ceilingUsd: limit === null ? EPISODE_TEXT_CEILING : limit.ceiling,
+      ceilingRaised: limit !== null && limit.override !== null,
+    };
+  }
+
+  function ledgerReviewTokens(): OfficeLedgerToken[] {
+    const kinds: OfficeLedgerKind[] = ["external_spend", "character_reference", "character_voice", "provider_constraint"];
+    return kinds.map((kind) => ({ kind, csrfToken: issueLedger(blankLedger(kind)) }));
+  }
+
+  function blankLedger(kind: OfficeLedgerKind): Omit<LedgerForm, "csrfToken"> {
+    return {
+      kind,
+      stage: "review",
+      channelId: "",
+      provider: "",
+      credits: "",
+      jpyAmount: "",
+      spentOn: "",
+      output: "",
+      outcome: "",
+      name: "",
+      providerJobId: "",
+      model: "",
+      voice: "",
+      constraint: "",
+    };
+  }
+
+  function onboardingView(csrfToken: string): OfficeOnboarding {
+    return {
+      csrfToken,
+      channelId: CAPY_CHAPTERS_CHANNEL.channelId,
+      name: CAPY_CHAPTERS_CHANNEL.name,
+      audience: CAPY_CHAPTERS_CHANNEL.audience,
+      style: CAPY_CHAPTERS_CHANNEL.style,
+      language: CAPY_CHAPTERS_CHANNEL.language,
+      platform: CAPY_CHAPTERS_CHANNEL.platform,
+      budgetAmount: CAPY_CHAPTERS_CHANNEL.budgetAmount,
+      budgetCurrency: CAPY_CHAPTERS_CHANNEL.budgetCurrency,
+      publishingRules: CAPY_CHAPTERS_CHANNEL.publishingRules,
+      stages: CAPY_PILOT_STAGES,
+      prologueTitle: CAPY_PROLOGUE.title,
+      prologuePublication: "PUBLISHED",
+      prologueDuration: `${CAPY_PROLOGUE.duration}s`,
+      prologueOrigin: CAPY_PROLOGUE.origin,
+      chapterTitle: `Chapter ${CAPY_CHAPTER_1.number}, ${CAPY_CHAPTER_1.title}`,
+      chapterPublication: "PUBLISHED",
+      chapterOrigin: CAPY_CHAPTER_1.origin,
+      metaphorLabel: CAPY_DOOR_LABEL,
+      metaphorStory: CAPY_DOOR_STORY,
+    };
+  }
+
+  // One route serves both: onboarding a new log, and recording published episodes an older log is missing.
+  function applyOnboarding(form: OnboardingForm): HttpResult {
+    return applyBound(onboardingTokens, form, NOT_PILOT, () => {
+      const records = readAll(filePath);
+      const create = capyPilotReady(records);
+      const missing = create ? [] : missingPublishedEpisodes(records);
+      if (!create && missing.length === 0) {
+        return { status: 400, body: officeMessagePage(NOT_PILOT, "error") };
+      }
+      if (form.stage === "review") {
+        const page = create
+          ? officeOnboardingConfirmationPage(onboardingView(issueOnboarding("commit")))
+          : officeEpisodeUpdatePage({ csrfToken: issueOnboarding("commit"), titles: missing });
+        return { status: 200, body: page };
+      }
+      try {
+        const clock = { time: now().toISOString(), id: () => randomUUID() };
+        if (create) {
+          prepareCapyPilot(filePath, clock);
+        } else {
+          recordPublishedEpisodes(filePath, clock);
+        }
+      } catch {
+        return { status: 400, body: officeMessagePage(NOT_PILOT, "error") };
+      }
+      const notice = create ? PILOT_RECORDED : EPISODES_RECORDED;
+      pendingNotice = notice;
+      return { status: 303, body: officeMessagePage(notice), location: "/" };
+    }, () => true);
+  }
+
+  function capyChannel(records: readonly LogRecord[]): boolean {
+    return records.some((record) => record.recordType === "channel" && record.channelId === CAPY_CHAPTERS_CHANNEL.channelId);
+  }
+
+  // The text run is offered once the Capy channel exists. The owner picks the episode on the review page.
+  function textRunOffer(records: LogRecord[]): boolean {
+    return capyChannel(records);
+  }
+
+  function textRunView(): OfficeTextRunReview | undefined {
+    const records = readAll(filePath);
+    if (!capyChannel(records)) {
+      return undefined;
+    }
+    const saved = latestTarget(records);
+    const fallback = nextUnpublishedEpisode(records);
+    const quote = saved === null
+      ? quoteTextRun({ env, taskId: capyEpisodeTask(fallback.episodeNumber), story: "No episode is saved yet." })
+      : currentTextQuote(records, env, saved.taskId);
+    if (quote === undefined) {
+      return undefined;
+    }
+    const complete = saved !== null && textRunComplete(quote);
+    const spent = saved === null ? 0n : textSpentMicros(records, saved.taskId);
+    const limit = saved === null ? { ceiling: EPISODE_TEXT_CEILING, micros: parseMicros(EPISODE_TEXT_CEILING), override: null } : episodeCeiling(records, saved.taskId);
+    // When the remaining roles do not fit, say exactly how much room is missing and the smallest episode
+    // ceiling that would fit. The ceiling itself is not changed here.
+    const needed = spent + quote.shortfallMicros + textRemainingMicros(records, quote.taskId);
+    const blockedReason = saved === null || textRunNeedsTarget(quote)
+      ? "Approve is off: save the episode number, title, and brief first."
+      : complete
+        ? "Approve is off: this episode's text run is complete. Change the episode number or title to start another."
+        : quote.mode === "live" && latestBible(records, CAPY_CHAPTERS_CHANNEL.channelId) === null
+          ? "Approve is off: this channel has no series bible yet. Save it on the channel card first, so the roles know the locked characters and style."
+        : !quote.fits
+          ? `Approve is off: the remaining roles need ${microsToUsd(quote.shortfallMicros)} USD more than this episode's ${limit.ceiling} USD text ceiling has left. The smallest episode ceiling that fits is ${microsToUsd(needed)} USD (${moneyFromMicros(needed)} USD in whole cents). The ceiling is not changed without the owner's OK.`
+          : undefined;
+    const channel = records.find((record) => record.recordType === "channel" && record.channelId === CAPY_CHAPTERS_CHANNEL.channelId);
+    const remaining = channel?.recordType === "channel" ? channelRemainingCents(records, channel.channelId) : undefined;
+    return {
+      mode: quote.mode,
+      provider: quote.provider,
+      model: quote.model,
+      maxInputTokens: String(quote.maxInputTokens),
+      maxOutputTokens: String(quote.maxOutputTokens),
+      ceiling: quote.ceiling,
+      charged: quote.charged,
+      currency: quote.currency,
+      remainingChannel: remaining === undefined || channel?.recordType !== "channel"
+        ? "none"
+        : `${formatCents(remaining)} ${channel.budgetCurrency}`,
+      packageId: quote.packageId,
+      expected: quote.expected,
+      liveModel: ANTHROPIC_MODEL,
+      sections: quote.sections.map((section) => ({ title: section.title, body: section.text })),
+      reusedRoles: quote.reused.map((role) => role.agent).join(", ") || "none",
+      rolesToRun: quote.remaining.join(", ") || "none",
+      episodeSpent: `${moneyFromMicros(spent)} of ${limit.ceiling} ${quote.currency}`,
+      episodeCeiling: limit.override === null
+        ? `${limit.ceiling} USD (standard)`
+        : `${limit.ceiling} USD, raised by the owner on ${limit.override.time} (standard ${EPISODE_TEXT_CEILING})`,
+      bibleId: quote.bible?.bibleId ?? "none saved",
+      episodeNumber: String(saved?.target.episodeNumber ?? fallback.episodeNumber),
+      episodeTitle: saved?.target.episodeTitle ?? fallback.episodeTitle,
+      brief: saved?.target.brief ?? "",
+      targetId: saved?.target.targetId ?? "none",
+      saved: saved !== null,
+      titleLimit: EPISODE_TITLE_LIMIT,
+      briefLimit: EPISODE_BRIEF_LIMIT,
+      numberMax: EPISODE_NUMBER_MAX,
+      targetToken: issueText("commit", "target"),
+      ...(blockedReason === undefined
+        ? {
+          approveToken: issueText("commit", "approved", quote.packageId),
+          rejectToken: issueText("commit", "rejected", quote.packageId),
+        }
+        : { blockedReason }),
+    };
+  }
+
+  async function applyTextRun(form: TextRunForm): Promise<HttpResult> {
+    sweep(now().getTime());
+    const record = textTokens.get(form.csrfToken);
+    if (record === undefined || record.expiresAt <= now().getTime()) {
+      if (record !== undefined) {
+        textTokens.delete(form.csrfToken);
+      }
+      return { status: 403, body: officeMessagePage(NOT_TEXT, "error") };
+    }
+    if (record.stage !== form.stage || record.decision !== form.decision) {
+      return { status: 403, body: officeMessagePage(NOT_TEXT, "error") };
+    }
+    textTokens.delete(form.csrfToken);
+    if (form.stage === "review") {
+      const view = textRunView();
+      if (view === undefined) {
+        return { status: 400, body: officeMessagePage(NOT_TEXT, "error") };
+      }
+      return { status: 200, body: officeTextRunPage(view) };
+    }
+    if (form.decision === "target") {
+      const episodeNumber = normalizeEpisodeNumber(form.episodeNumber);
+      const episodeTitle = normalizeTitle(form.episodeTitle);
+      const brief = normalizeBrief(form.brief);
+      if (episodeNumber === undefined || episodeTitle === undefined || brief === undefined) {
+        return { status: 400, body: officeMessagePage(NOT_TARGET, "error") };
+      }
+      try {
+        recordEpisodeTarget(filePath, {
+          targetId: randomUUID(),
+          clock: { time: now().toISOString(), id: () => randomUUID() },
+          channelId: CAPY_CHAPTERS_CHANNEL.channelId,
+          taskId: capyEpisodeTask(episodeNumber),
+          episodeNumber,
+          episodeTitle,
+          brief,
+        });
+      } catch {
+        return { status: 400, body: officeMessagePage(NOT_TARGET, "error") };
+      }
+      const view = textRunView();
+      if (view === undefined) {
+        return { status: 400, body: officeMessagePage(NOT_TEXT, "error") };
+      }
+      return { status: 200, body: officeTextRunPage(view) };
+    }
+    if (form.decision !== "approved" && form.decision !== "rejected") {
+      return { status: 400, body: officeMessagePage(NOT_TEXT, "error") };
+    }
+    const records = readAll(filePath);
+    const saved = latestTarget(records);
+    if (saved === null) {
+      return { status: 400, body: officeMessagePage(TEXT_NO_TARGET, "error") };
+    }
+    const current = currentTextQuote(records, env, saved.taskId);
+    if (current === undefined) {
+      return { status: 400, body: officeMessagePage(NOT_TEXT, "error") };
+    }
+    if (record.packageId === undefined || record.packageId !== current.packageId) {
+      return { status: 409, body: officeMessagePage(TEXT_CHANGED, "error") };
+    }
+    if (current.mode === "live" && latestBible(records, CAPY_CHAPTERS_CHANNEL.channelId) === null) {
+      return { status: 400, body: officeMessagePage(TEXT_NO_TARGET, "error") };
+    }
+    if (textRunNeedsTarget(current) || textRunComplete(current) || !current.fits) {
+      return { status: 400, body: officeMessagePage(TEXT_NO_TARGET, "error") };
+    }
+    try {
+      const clock = { time: now().toISOString(), id: () => randomUUID() };
+      const opened = openTextRun(filePath, { taskId: saved.taskId, clock, env });
+      recordOwnerDecision(filePath, {
+        responseId: clock.id(),
+        time: clock.time,
+        requestId: opened.requestId,
+        decision: form.decision,
+      });
+      const status = await finishTextRun(filePath, { requestId: opened.requestId, clock, env });
+      const recorded = opened.quote.mode === "live" ? TEXT_LIVE_RECORDED : TEXT_RECORDED;
+      const notice = status === "rejected" ? TEXT_REJECTED : status === "complete" ? recorded : status === "truncated" ? TEXT_TRUNCATED : TEXT_STOPPED;
+      pendingNotice = notice;
+      return { status: 303, body: officeMessagePage(notice), location: "/" };
+    } catch {
+      return { status: 400, body: officeMessagePage(NOT_TEXT, "error") };
+    }
+  }
+
+  function blankChannel(): Omit<ChannelForm, "csrfToken"> {
+    return {
+      channelId: "",
+      name: "",
+      audience: "",
+      style: "",
+      language: "",
+      platform: "",
+      budgetAmount: "",
+      budgetCurrency: "",
+      publishingRules: "",
+      stage: "review",
+    };
+  }
+
+  function applyDecision(form: DecisionForm): HttpResult {
+    sweep(now().getTime());
+    const record = tokens.get(form.csrfToken);
+    if (record === undefined || record.expiresAt <= now().getTime()) {
+      if (record !== undefined) {
+        tokens.delete(form.csrfToken);
+      }
+      return { status: 403, body: officeMessagePage(NOT_RECORDED, "error") };
+    }
+    const sameRequest = record.requestId.toLowerCase() === form.requestId.toLowerCase();
+    if (!sameRequest || record.decision !== form.decision || record.stage !== form.stage) {
+      return { status: 403, body: officeMessagePage(NOT_RECORDED, "error") };
+    }
+    tokens.delete(form.csrfToken);
+    const loaded = loadRecords();
+    if (loaded.kind !== "records") {
+      return { status: 400, body: officeMessagePage(NOT_RECORDED, "error") };
+    }
+    const records = loaded.records;
+    const pending = pendingFor(records, record.requestId);
+    if (pending === undefined || taskClosed(records, pending.taskId)) {
+      pendingNotice = pending === undefined ? NO_LONGER_PENDING : ALREADY_DECIDED;
+      const page = renderOffice();
+      return { status: page.status === 200 ? 409 : page.status, body: page.body };
+    }
+    if (form.stage === "review") {
+      return {
+        status: 200,
+        body: officeConfirmationPage({
+          taskId: pending.taskId,
+          gate: pending.gate,
+          exactAction: pending.exactAction,
+          decision: form.decision,
+          requestId: pending.requestId,
+          csrfToken: issue(pending.requestId, form.decision, "commit"),
+        }),
+      };
+    }
+    const time = now().toISOString();
+    try {
+      recordOwnerDecision(filePath, {
+        responseId: randomUUID(),
+        time,
+        requestId: pending.requestId,
+        decision: form.decision,
+      });
+      settleProductionDecision(filePath, {
+        requestId: pending.requestId,
+        time,
+        id: () => randomUUID(),
+      });
+    } catch {
+      return { status: 400, body: officeMessagePage(NOT_RECORDED, "error") };
+    }
+    pendingNotice = "Decision recorded.";
+    return { status: 303, body: officeMessagePage("Decision recorded."), location: "/" };
+  }
+
+  function applyGoal(form: GoalForm): HttpResult {
+    sweep(now().getTime());
+    const record = goalTokens.get(form.csrfToken);
+    if (record === undefined || record.expiresAt <= now().getTime()) {
+      if (record !== undefined) {
+        goalTokens.delete(form.csrfToken);
+      }
+      return { status: 403, body: officeMessagePage(NOT_GOAL, "error") };
+    }
+    const sameText = form.stage === "review" || (record.taskId === form.taskId && record.description === form.description);
+    if (record.stage !== form.stage || !sameText) {
+      return { status: 403, body: officeMessagePage(NOT_GOAL, "error") };
+    }
+    goalTokens.delete(form.csrfToken);
+    const loaded = loadRecords();
+    if (loaded.kind !== "records") {
+      return { status: 400, body: officeMessagePage(NOT_GOAL, "error") };
+    }
+    if (form.stage === "review") {
+      return {
+        status: 200,
+        body: officeGoalConfirmationPage({
+          taskId: form.taskId,
+          description: form.description,
+          csrfToken: issueGoal("commit", form.taskId, form.description),
+        }),
+      };
+    }
+    if (taskExists(loaded.records, form.taskId)) {
+      pendingNotice = ALREADY_RECEIVED;
+      const page = renderOffice();
+      return { status: page.status === 200 ? 409 : page.status, body: page.body };
+    }
+    const time = now().toISOString();
+    try {
+      const before = loaded.records.length;
+      acceptGoal(filePath, {
+        taskId: form.taskId,
+        received: { eventId: randomUUID(), time, description: form.description },
+        assigned: { eventId: randomUUID(), time, description: form.description },
+      });
+      if (readAll(filePath).length === before) {
+        pendingNotice = ALREADY_RECEIVED;
+        const page = renderOffice();
+        return { status: page.status === 200 ? 409 : page.status, body: page.body };
+      }
+    } catch {
+      return { status: 400, body: officeMessagePage(NOT_GOAL, "error") };
+    }
+    pendingNotice = GOAL_RECORDED;
+    return { status: 303, body: officeMessagePage(GOAL_RECORDED), location: "/" };
+  }
+
+  function applyChannel(form: ChannelForm): HttpResult {
+    return applyBound(channelTokens, form, NOT_CHANNEL, (record) => {
+      if (form.stage === "review") {
+        return {
+          status: 200,
+          body: officeChannelConfirmationPage({
+            channelId: form.channelId,
+            name: form.name,
+            audience: form.audience,
+            style: form.style,
+            language: form.language,
+            platform: form.platform,
+            budgetAmount: form.budgetAmount,
+            budgetCurrency: form.budgetCurrency,
+            publishingRules: form.publishingRules,
+            csrfToken: issueChannel({ ...form, stage: "commit" }),
+          }),
+        };
+      }
+      try {
+        registerChannel(filePath, {
+          channelId: form.channelId,
+          name: form.name,
+          audience: form.audience,
+          style: form.style,
+          language: form.language,
+          platform: form.platform,
+          budgetAmount: form.budgetAmount,
+          budgetCurrency: form.budgetCurrency,
+          publishingRules: form.publishingRules,
+          time: now().toISOString(),
+        });
+      } catch {
+        return { status: 400, body: officeMessagePage(NOT_CHANNEL, "error") };
+      }
+      pendingNotice = CHANNEL_RECORDED;
+      return { status: 303, body: officeMessagePage(CHANNEL_RECORDED), location: "/" };
+    }, (record) => form.stage === "review" || sameChannel(record, form));
+  }
+
+  function applyVideo(form: VideoForm): HttpResult {
+    return applyBound(videoTokens, form, NOT_VIDEO, () => {
+      if (form.stage === "review") {
+        return {
+          status: 200,
+          body: officeVideoConfirmationPage({
+            channelId: form.channelId,
+            taskId: form.taskId,
+            description: form.description,
+            csrfToken: issueVideo({ ...form, stage: "commit" }),
+          }),
+        };
+      }
+      try {
+        submitVideo(filePath, {
+          channelId: form.channelId,
+          taskId: form.taskId,
+          description: form.description,
+          clock: { time: now().toISOString(), id: () => randomUUID() },
+        });
+      } catch {
+        return { status: 400, body: officeMessagePage(NOT_VIDEO, "error") };
+      }
+      pendingNotice = VIDEO_RECORDED;
+      return { status: 303, body: officeMessagePage(VIDEO_RECORDED), location: "/" };
+    }, (record) => form.stage === "review" || (record.channelId === form.channelId && record.taskId === form.taskId && record.description === form.description));
+  }
+
+  function applyLedger(form: LedgerForm): HttpResult {
+    return applyBound(ledgerTokens, form, NOT_LEDGER, () => {
+      if (form.stage === "review") {
+        return { status: 200, body: officeLedgerConfirmationPage({ ...form, csrfToken: issueLedger({ ...form, stage: "commit" }) }) };
+      }
+      try {
+        const entryId = randomUUID();
+        const time = now().toISOString();
+        if (form.kind === "external_spend") {
+          recordExternalSpend(filePath, {
+            entryId,
+            time,
+            channelId: form.channelId,
+            provider: form.provider,
+            credits: form.credits,
+            jpyAmount: form.jpyAmount,
+            spentOn: form.spentOn,
+            output: form.output,
+            outcome: form.outcome === "failed" ? "failed" : "success",
+          });
+        } else if (form.kind === "character_reference") {
+          recordCharacterReference(filePath, {
+            entryId,
+            time,
+            channelId: form.channelId,
+            name: form.name,
+            providerJobId: form.providerJobId,
+            model: form.model,
+          });
+        } else if (form.kind === "character_voice") {
+          recordCharacterVoice(filePath, {
+            entryId,
+            time,
+            channelId: form.channelId,
+            name: form.name,
+            voice: form.voice,
+          });
+        } else {
+          recordProviderConstraint(filePath, {
+            entryId,
+            time,
+            channelId: form.channelId,
+            text: form.constraint,
+          });
+        }
+      } catch {
+        return { status: 400, body: officeMessagePage(NOT_LEDGER, "error") };
+      }
+      pendingNotice = LEDGER_RECORDED;
+      return { status: 303, body: officeMessagePage(LEDGER_RECORDED), location: "/" };
+    }, (record) => form.stage === "review" || sameLedger(record, form));
+  }
+
+  function applyRetry(form: RetryForm): HttpResult {
+    return applyBound(retryTokens, form, NOT_RETRY, () => {
+      if (form.stage === "review") {
+        return {
+          status: 200,
+          body: officeRetryConfirmationPage({
+            taskId: form.taskId,
+            kind: form.kind,
+            csrfToken: issueRetry(form.taskId, form.kind, "commit"),
+          }),
+        };
+      }
+      try {
+        requestAnotherPaidAttempt(filePath, {
+          taskId: form.taskId,
+          kind: form.kind,
+          time: now().toISOString(),
+          id: () => randomUUID(),
+        });
+      } catch {
+        return { status: 400, body: officeMessagePage(NOT_RETRY, "error") };
+      }
+      pendingNotice = ATTEMPT_RECORDED;
+      return { status: 303, body: officeMessagePage(ATTEMPT_RECORDED), location: "/" };
+    }, (record) => form.stage === "review" || (record.taskId === form.taskId && record.kind === form.kind));
+  }
+
+  function applyBound<T extends { csrfToken: string; stage: Stage; expiresAt: number }>(
+    store: Map<string, T>,
+    form: { csrfToken: string; stage: Stage },
+    rejected: string,
+    commit: (record: T) => HttpResult,
+    matches: (record: T) => boolean,
+  ): HttpResult {
+    sweep(now().getTime());
+    const record = store.get(form.csrfToken);
+    if (record === undefined || record.expiresAt <= now().getTime()) {
+      if (record !== undefined) {
+        store.delete(form.csrfToken);
+      }
+      return { status: 403, body: officeMessagePage(rejected, "error") };
+    }
+    if (record.stage !== form.stage || !matches(record)) {
+      return { status: 403, body: officeMessagePage(rejected, "error") };
+    }
+    store.delete(form.csrfToken);
+    const loaded = loadRecords();
+    if (loaded.kind !== "records") {
+      return { status: 400, body: officeMessagePage(rejected, "error") };
+    }
+    return commit(record);
+  }
+
+  // Chief chat: one-time form tokens, and the short company picture the Chief reads before answering.
+  function issueChiefToken(): string {
+    const token = randomBytes(32).toString("base64url");
+    chiefTokens.set(token, now().getTime() + TOKEN_TTL_MS);
+    return token;
+  }
+  function issueRenderToken(id: string): string {
+    const token = randomBytes(32).toString("base64url");
+    // a page records several clips, so its token lives an hour and is not used up per clip
+    renderTokens.set(token, { id, expiresAt: now().getTime() + 6 * TOKEN_TTL_MS });
+    return token;
+  }
+  function renderTokenOk(token: string | null, id: string): boolean {
+    if (token === null) return false;
+    const record = renderTokens.get(token);
+    return record !== undefined && record.id === id && record.expiresAt > now().getTime();
+  }
+  function takeChiefToken(token: string | null): boolean {
+    if (token === null) return false;
+    const expires = chiefTokens.get(token);
+    chiefTokens.delete(token);
+    return expires !== undefined && expires > now().getTime();
+  }
+  function moneyState(): MoneySummary | null {
+    try {
+      return moneySummary(filePath, ownerToday(now()));
+    } catch (error) {
+      recordError(filePath, "money summary", error, now());
+      return null;
+    }
+  }
+  function todayReviews(): { waiting: number; overdue: number; nextDue: string } | undefined {
+    try {
+      const r = reviewSummary(dirname(filePath), now());
+      return { waiting: r.waiting, overdue: r.overdue.length, nextDue: r.dueSoon[0]?.dueAt ?? "" };
+    } catch {
+      return undefined;
+    }
+  }
+  function todayFollowUp(): { numbersDue: number; inboxWaiting: number } | undefined {
+    try {
+      return { numbersDue: analyticsDue(dirname(filePath), now()).needNumbers.length, inboxWaiting: inboxItems(dirname(filePath)).filter((i) => i.status === "new").length };
+    } catch {
+      return undefined;
+    }
+  }
+  function companyContext(): string {
+    const desk = deskState();
+    const money = moneyState();
+    const checks = health();
+    const lines = [`Today in Japan: ${ownerToday(now())}.`];
+    if (desk !== null) {
+      lines.push(`Channels: ${desk.channels.map((c) => `${c.name} (${c.active ? "running" : "paused"})`).join(", ")}.`);
+      lines.push(`Posts today: ${desk.posts.map((p) => `${p.platform} "${p.title}" ${p.state}`).join("; ") || "none"}.`);
+      lines.push(`Not recorded yet: ${desk.overdue.map((p) => `${p.date} ${p.platform} "${p.title}"`).join("; ") || "none"}.`);
+      lines.push(`Coming up: ${desk.upcoming.slice(0, 5).map((p) => `${p.date} ${p.platform} "${p.title}"`).join("; ") || "none"}.`);
+      lines.push(`Scripts: ${desk.scripts.map((x) => `${x.topic} (${x.state})`).join("; ") || "none"}. Storyboards: ${desk.storyboards.length}.`);
+      lines.push(`Best posts: ${desk.results.slice(0, 3).map((r) => `${r.title} ${r.views} views watched ${r.watched}`).join("; ") || "no numbers yet"}.`);
+    }
+    if (money !== null) lines.push(`Money this month: income ¥${money.incomeMonth}, costs ¥${money.costMonth}, profit ¥${money.profitMonth}; today income ¥${money.incomeToday}.`);
+    lines.push(`Health: ${checks.filter((c) => !c.ok).map((c) => c.name).join(", ") || "all fine"}.`);
+    try {
+      const reviews = reviewSummary(dirname(filePath), now());
+      lines.push(`Videos waiting for the owner's review: ${reviews.waiting} (overdue ${reviews.overdue.length}).`);
+    } catch {
+      // the review log is optional
+    }
+    return lines.join("\n").slice(0, 3000);
+  }
+
+  function healthSummary(): { problems: number; checks: number } {
+    const checks = health();
+    return { problems: checks.filter((item) => !item.ok).length, checks: checks.length };
+  }
+
+  // The running channels' day, or null when the desk log cannot be read.
+  function deskState(): TodaySummary | null {
+    try {
+      return todaySummary(readDesk(join(dirname(filePath), "posts.jsonl")), scriptPaths(filePath), ownerToday(now()), studioPaths(filePath));
+    } catch {
+      return null;
+    }
+  }
+
+  // The posting desk is read only here: its log sits beside the event log as posts.jsonl.
+  function renderPosts(): HttpResult {
+    try {
+      const records = readDesk(join(dirname(filePath), "posts.jsonl"));
+      return { status: 200, body: renderPostingDesk(records, ownerToday(now())) };
+    } catch (error) {
+      if (error instanceof DeskError) {
+        return { status: 500, body: officeMessagePage("The posting desk log could not be read.", "error") };
+      }
+      throw error;
+    }
+  }
+
+  async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    if (!isLoopback(request.socket.remoteAddress)) {
+      request.resume();
+      send(response, { status: 403, body: officeMessagePage(NOT_RECORDED, "error") });
+      return;
+    }
+    if (request.headers.host !== `${LOOPBACK_HOST}:${port}`) {
+      request.resume();
+      send(response, { status: 403, body: officeMessagePage(NOT_RECORDED, "error") });
+      return;
+    }
+    if (!ready) {
+      request.resume();
+      send(response, { status: 200, body: officeLoadingPage() });
+      return;
+    }
+    const url = parseRequestUrl(request.url, origin);
+    if (url === undefined || url.origin !== origin) {
+      request.resume();
+      send(response, { status: 400, body: officeMessagePage(NOT_RECORDED, "error") });
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/office-state.json") {
+      send(response, await exclusive(() => renderState()));
+      return;
+    }
+    if (request.method === "GET" && (url.pathname === "/app-icon.png" || url.pathname === "/favicon.ico")) {
+      send(response, appIcon());
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/office-scene.js") {
+      send(response, staticFile(SCENE_FILE));
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/vendor/three.module.js") {
+      send(response, staticFile(THREE_MODULE));
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/vendor/three.core.js") {
+      send(response, staticFile(THREE_CORE));
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/scripts") {
+      send(response, await exclusive(() => ({ status: 200, body: renderScriptList(scriptPaths(filePath)) })));
+      return;
+    }
+    if (request.method === "GET" && url.pathname.startsWith("/scripts/")) {
+      let id = "";
+      try {
+        id = decodeURIComponent(url.pathname.slice("/scripts/".length));
+      } catch {
+        id = "";
+      }
+      const body = await exclusive(() => renderScriptPackage(scriptPaths(filePath), id));
+      send(response, body === undefined ? { status: 404, body: officeMessagePage("That script was not found.", "error") } : { status: 200, body });
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/chief") {
+      send(response, { status: 200, body: renderChiefPage(filePath, ownerToday(now()), issueChiefToken(), liveKey(env) !== undefined) });
+      return;
+    }
+    if (request.method === "POST" && url.pathname === "/chief") {
+      if (url.search !== "" || !validOrigin(request.headers.origin, request.headers.referer, origin) || !validContentType(request.headers["content-type"])) {
+        request.resume();
+        send(response, { status: 403, body: officeMessagePage(NOT_RECORDED, "error") });
+        return;
+      }
+      const body = await readBody(request, 16384);
+      if (body === "too-large" || body === "invalid") {
+        send(response, { status: 400, body: officeMessagePage(NOT_RECORDED, "error") });
+        return;
+      }
+      const form = new URLSearchParams(body);
+      const message = form.get("message") ?? "";
+      if (!takeChiefToken(form.get("csrfToken")) || message.trim().length === 0) {
+        send(response, { status: 303, body: officeMessagePage(NOT_RECORDED), location: "/chief" });
+        return;
+      }
+      const key = liveKey(env);
+      await talkToChief({ eventLog: filePath, message, context: companyContext(), today: ownerToday(now()), now, live: key !== undefined, ...(key !== undefined ? { apiKey: key } : {}) });
+      send(response, { status: 303, body: officeMessagePage(NOT_RECORDED), location: "/chief" });
+      return;
+    }
+    const dataDir = dirname(filePath);
+    const issueReviewToken = (): string => {
+      const token = randomBytes(32).toString("base64url");
+      reviewTokens.set(token, now().getTime() + TOKEN_TTL_MS);
+      return token;
+    };
+    const takeReviewToken = (token: string | null): boolean => {
+      if (token === null) return false;
+      const expires = reviewTokens.get(token);
+      reviewTokens.delete(token);
+      return expires !== undefined && expires > now().getTime();
+    };
+    const readForm = async (): Promise<URLSearchParams | null> => {
+      if (url.search !== "" || !validOrigin(request.headers.origin, request.headers.referer, origin) || !validContentType(request.headers["content-type"])) {
+        request.resume();
+        send(response, { status: 403, body: officeMessagePage(NOT_RECORDED, "error") });
+        return null;
+      }
+      const body = await readBody(request, 16384);
+      if (body === "too-large" || body === "invalid") {
+        send(response, { status: 400, body: officeMessagePage(NOT_RECORDED, "error") });
+        return null;
+      }
+      const form = new URLSearchParams(body);
+      if (!takeReviewToken(form.get("csrfToken"))) {
+        send(response, { status: 303, body: officeMessagePage(NOT_RECORDED), location: url.pathname.startsWith("/lessons") ? "/lessons" : url.pathname.startsWith("/analytics") ? "/analytics" : url.pathname.startsWith("/inbox") ? "/inbox" : "/review" });
+        return null;
+      }
+      return form;
+    };
+    if (request.method === "GET" && url.pathname === "/review") {
+      const notes: Record<string, string> = { sent: "Sent. It is waiting for your review.", approved: "Approved.", rejected: "Rejected. The reason was saved as a lesson and a fix request was made." };
+      const message = notes[url.searchParams.get("done") ?? ""] ?? "";
+      send(response, await exclusive(() => ({ status: 200, body: renderReviewPage(dataDir, issueReviewToken(), message, now()) })));
+      return;
+    }
+    const reviewVideo = /^\/review\/([a-z0-9][a-z0-9-]{0,59})\/video$/.exec(url.pathname);
+    if (request.method === "GET" && reviewVideo !== null) {
+      const file = videoFile(dataDir, reviewVideo[1]!);
+      if (file === undefined) {
+        send(response, { status: 404, body: officeMessagePage("That video was not found.", "missing") });
+        return;
+      }
+      sendVideo(request, response, file);
+      return;
+    }
+    if (request.method === "POST" && url.pathname === "/review/new") {
+      const form = await readForm();
+      if (form === null) return;
+      try {
+        await exclusive(() => {
+          const requestId = form.get("requestId") ?? "";
+          const platform = form.get("platform") ?? "";
+          const caption = form.get("caption") ?? "";
+          // the quality gate: the playbook's hard rules must pass before the owner sees the video
+          const board = readStoryboard(studioPaths(filePath), requestId);
+          if (board === undefined) throw new ReviewError("That video has no storyboard.");
+          const gate = releaseGate(loadRules(), platform, board.totalSeconds, caption);
+          if (!gate.ok) throw new ReviewError(`Blocked by the quality check: ${gate.problems.join(" ")}`);
+          return createPackage(dataDir, { requestId, platform, publishAt: form.get("publishAt") ?? "", caption, checks: [...gate.notes, ...board.checks] }, now());
+        });
+      } catch (error) {
+        send(response, { status: 400, body: officeMessagePage(error instanceof ReviewError ? error.message : NOT_RECORDED, "error") });
+        return;
+      }
+      send(response, { status: 303, body: officeMessagePage("Sent."), location: "/review?done=sent" });
+      return;
+    }
+    const reviewDecision = /^\/review\/([a-z0-9][a-z0-9-]{0,59})$/.exec(url.pathname);
+    if (request.method === "POST" && reviewDecision !== null) {
+      const form = await readForm();
+      if (form === null) return;
+      const choice = form.get("decision");
+      if (choice !== "approve" && choice !== "reject") {
+        send(response, { status: 400, body: officeMessagePage(NOT_RECORDED, "error") });
+        return;
+      }
+      try {
+        await exclusive(() => decide(dataDir, reviewDecision[1]!, choice === "approve" ? "approved" : "rejected", form.get("reason") ?? "", form.getAll("areas"), now()));
+      } catch (error) {
+        send(response, { status: 400, body: officeMessagePage(error instanceof ReviewError || error instanceof LessonError ? error.message : NOT_RECORDED, "error") });
+        return;
+      }
+      send(response, { status: 303, body: officeMessagePage("Saved."), location: `/review?done=${choice === "approve" ? "approved" : "rejected"}` });
+      return;
+    }
+    const packageFile = /^\/package\/([a-z0-9][a-z0-9-]{0,59})\/(FINAL\.mp4|caption\.txt|title\.txt|description\.txt|info\.txt|post-steps-my\.txt)$/.exec(url.pathname);
+    if (request.method === "GET" && packageFile !== null) {
+      const file = join(dirname(filePath), "..", "..", "content", "battle-atlas", "packages", packageFile[1]!, packageFile[2]!);
+      if (!existsSync(file)) {
+        send(response, { status: 404, body: officeMessagePage("That file was not found.", "missing") });
+        return;
+      }
+      if (packageFile[2] === "FINAL.mp4") sendVideo(request, response, file);
+      else send(response, { status: 200, body: readFileSync(file), contentType: "text/plain; charset=utf-8" });
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/analytics") {
+      const message = url.searchParams.get("done") === "1" ? "Saved and analysed." : "";
+      send(response, await exclusive(() => ({ status: 200, body: renderAnalyticsPage(dataDir, issueReviewToken(), message, now()) })));
+      return;
+    }
+    const analyticsPost = /^\/analytics\/([a-z0-9][a-z0-9-]{0,59})$/.exec(url.pathname);
+    if (request.method === "POST" && analyticsPost !== null) {
+      const form = await readForm();
+      if (form === null) return;
+      const num = (k: string): number | undefined => {
+        const v = (form.get(k) ?? "").replace(/[,\s%]/g, "");
+        return v === "" ? undefined : Number(v);
+      };
+      try {
+        await exclusive(() => {
+          const id = analyticsPost[1]!;
+          const board = readStoryboard(studioPaths(filePath), id.replace(/-(tiktok|facebook|youtube|youtube-shorts)-\d+$/, ""));
+          const length = board?.totalSeconds ?? 60;
+          const csv = form.get("retentionCsv") ?? "";
+          const retention = csv.trim() !== "" ? parseRetentionCsv(csv, length) : parseRetention(form.get("retention") ?? "");
+          const countries: Record<string, number> = {};
+          for (const m of (form.get("countries") ?? "").matchAll(/([A-Za-z]{2})\s*[:= ]\s*(\d+(?:\.\d+)?)/g)) countries[m[1]!.toUpperCase()] = Number(m[2]);
+          const metric = { reviewId: id, views: num("views") ?? Number.NaN, source: (csv.trim() ? "csv" : "manual") as "csv" | "manual" } as Parameters<typeof recordMetrics>[1];
+          for (const k of ["likes", "comments", "shares", "saves", "followersGained", "avgWatchSeconds", "completionRate"] as const) {
+            const v = num(k);
+            if (v !== undefined) (metric as Record<string, unknown>)[k] = v;
+          }
+          if (retention.length > 0) metric.retention = retention;
+          if (Object.keys(countries).length > 0) metric.countries = countries;
+          recordMetrics(dataDir, metric, now());
+          analyze(dataDir, id, now());
+        });
+      } catch (error) {
+        send(response, { status: 400, body: officeMessagePage(error instanceof AnalyticsError ? error.message : NOT_RECORDED, "error") });
+        return;
+      }
+      send(response, { status: 303, body: officeMessagePage("Saved."), location: "/analytics?done=1" });
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/inbox") {
+      const notes: Record<string, string> = { added: "Added. Check the drafts below.", approved: "Reply approved.", skipped: "Skipped." };
+      send(response, await exclusive(() => ({ status: 200, body: renderInboxPage(dataDir, issueReviewToken(), notes[url.searchParams.get("done") ?? ""] ?? "") })));
+      return;
+    }
+    if (request.method === "POST" && url.pathname === "/inbox/new") {
+      const form = await readForm();
+      if (form === null) return;
+      try {
+        const key = liveKey(env);
+        await addComments({ eventLog: filePath, platform: form.get("platform") ?? "", video: form.get("video") ?? "", text: form.get("comments") ?? "", today: ownerToday(now()), now, live: key !== undefined, ...(key !== undefined ? { apiKey: key } : {}) });
+      } catch (error) {
+        send(response, { status: 400, body: officeMessagePage(error instanceof InboxError ? error.message : NOT_RECORDED, "error") });
+        return;
+      }
+      send(response, { status: 303, body: officeMessagePage("Added."), location: "/inbox?done=added" });
+      return;
+    }
+    const inboxPost = /^\/inbox\/([a-f0-9]{12})$/.exec(url.pathname);
+    if (request.method === "POST" && inboxPost !== null) {
+      const form = await readForm();
+      if (form === null) return;
+      const action = form.get("action");
+      if (action !== "approve" && action !== "skip") {
+        send(response, { status: 400, body: officeMessagePage(NOT_RECORDED, "error") });
+        return;
+      }
+      try {
+        await exclusive(() => decideReply(dataDir, inboxPost[1]!, action, form.get("reply") ?? "", now()));
+      } catch (error) {
+        send(response, { status: 400, body: officeMessagePage(error instanceof InboxError ? error.message : NOT_RECORDED, "error") });
+        return;
+      }
+      send(response, { status: 303, body: officeMessagePage("Saved."), location: `/inbox?done=${action === "approve" ? "approved" : "skipped"}` });
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/lessons") {
+      send(response, await exclusive(() => ({ status: 200, body: renderLessonsPage(dataDir, issueReviewToken()) })));
+      return;
+    }
+    const lessonToggle = /^\/lessons\/([a-f0-9]{12})$/.exec(url.pathname);
+    if (request.method === "POST" && lessonToggle !== null) {
+      const form = await readForm();
+      if (form === null) return;
+      await exclusive(() => setLessonActive(dataDir, lessonToggle[1]!, form.get("active") === "1", now()));
+      send(response, { status: 303, body: officeMessagePage("Saved."), location: "/lessons" });
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/calendar") {
+      send(response, await exclusive(() => ({ status: 200, body: renderCalendarPage(calendarRows(dirname(filePath), now())) })));
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/report") {
+      send(response, await exclusive(() => ({ status: 200, body: renderReportPage(weeklyReport(filePath, now())) })));
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/assets") {
+      send(response, { status: 200, body: renderAssetsPage() });
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/budget") {
+      const token = randomBytes(32).toString("base64url");
+      budgetTokens.set(token, now().getTime() + TOKEN_TTL_MS);
+      const saved = url.searchParams.get("saved") === "1" ? "Saved. The daily run and the Chief now keep this month inside the budget." : "";
+      try {
+        const status = await exclusive(() => budgetStatus(filePath, ownerToday(now())));
+        send(response, { status: 200, body: renderBudgetPage(status, token, saved) });
+      } catch (error) {
+        recordError(filePath, "budget", error, now());
+        send(response, { status: 500, body: officeMessagePage("The budget could not be read.", "error") });
+      }
+      return;
+    }
+    if (request.method === "POST" && url.pathname === "/budget") {
+      if (url.search !== "" || !validOrigin(request.headers.origin, request.headers.referer, origin) || !validContentType(request.headers["content-type"])) {
+        request.resume();
+        send(response, { status: 403, body: officeMessagePage(NOT_RECORDED, "error") });
+        return;
+      }
+      const body = await readBody(request, 2048);
+      if (body === "too-large" || body === "invalid") {
+        send(response, { status: 400, body: officeMessagePage(NOT_RECORDED, "error") });
+        return;
+      }
+      const form = new URLSearchParams(body);
+      const token = form.get("csrfToken");
+      const expires = token === null ? undefined : budgetTokens.get(token);
+      if (token !== null) budgetTokens.delete(token);
+      const raw = (form.get("monthlyBudgetYen") ?? "").replace(/[,\s¥]/g, "");
+      if (expires === undefined || expires <= now().getTime() || !/^\d{1,7}$/.test(raw)) {
+        send(response, { status: 303, body: officeMessagePage(NOT_RECORDED), location: "/budget" });
+        return;
+      }
+      try {
+        await exclusive(() => setMonthlyBudget(filePath, Number(raw)));
+      } catch (error) {
+        send(response, { status: 400, body: officeMessagePage(error instanceof BudgetError ? error.message : NOT_RECORDED, "error") });
+        return;
+      }
+      send(response, { status: 303, body: officeMessagePage("Saved."), location: "/budget?saved=1" });
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/money") {
+      const summary = moneyState();
+      send(response, summary === null ? { status: 500, body: officeMessagePage("The money log could not be read.", "error") } : { status: 200, body: renderMoneyPage(summary) });
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/health") {
+      send(response, await exclusive(() => ({ status: 200, body: renderHealthPage(health(), recentErrors(filePath)) })));
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/studio") {
+      send(response, await exclusive(() => ({ status: 200, body: renderStudioList(studioPaths(filePath)) })));
+      return;
+    }
+    if (request.method === "GET" && url.pathname.startsWith("/studio/")) {
+      let id = "";
+      try {
+        id = decodeURIComponent(url.pathname.slice("/studio/".length));
+      } catch {
+        id = "";
+      }
+      const board = await exclusive(() => readStoryboard(studioPaths(filePath), id));
+      let maps: MapStatus | undefined;
+      if (board !== undefined) {
+        const paths = mapPaths(filePath);
+        maps = { hasSpec: existsSync(join(paths.specs, `${board.requestId}.json`)), rendered: listRenders(paths, board.requestId).map((clip) => clip.shot), draftSaved: draftInfo(paths, board.requestId) !== undefined };
+      }
+      send(response, board === undefined ? { status: 404, body: officeMessagePage("That storyboard was not found.", "error") } : { status: 200, body: renderStoryboardPage(board, maps) });
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/map-render.js") {
+      send(response, staticFile(RENDER_SCRIPT));
+      return;
+    }
+    if (request.method === "GET" && (url.pathname.startsWith("/maps/") || url.pathname.startsWith("/fonts/"))) {
+      const kind = url.pathname.startsWith("/maps/") ? "maps" : "fonts";
+      const asset = assetFile(kind, url.pathname.slice(kind.length + 2));
+      send(response, asset === undefined ? { status: 404, body: officeMessagePage("That map file was not found.", "missing") } : { status: 200, body: asset.body, contentType: asset.contentType });
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/draft-cut.js") {
+      send(response, staticFile(DRAFT_SCRIPT));
+      return;
+    }
+    const audioAsset = /^\/audio-asset\/([a-z0-9][a-z0-9-]{0,59})\.json$/.exec(url.pathname);
+    if (request.method === "GET" && audioAsset !== null) {
+      const file = audioAssetFile(audioAsset[1]!);
+      if (file === undefined) {
+        send(response, { status: 404, body: officeMessagePage("That sound is not in the license registry.", "missing") });
+        return;
+      }
+      send(response, { status: 200, body: JSON.stringify({ wav: readFileSync(file).toString("base64") }), contentType: "application/json" });
+      return;
+    }
+    // Voice chunks are sent wrapped in JSON: download managers (IDM) catch .wav requests in the window.
+    const voiceMatch = /^\/voice\/([a-z0-9][a-z0-9-]{0,59})\/(chunk-\d{3})\.json$/.exec(url.pathname);
+    if (request.method === "GET" && voiceMatch !== null) {
+      const file = join(voicePaths(filePath).voice, voiceMatch[1]!, `${voiceMatch[2]!}.wav`);
+      if (!existsSync(file)) {
+        send(response, { status: 404, body: officeMessagePage("That voice file was not found.", "missing") });
+        return;
+      }
+      send(response, { status: 200, body: JSON.stringify({ wav: readFileSync(file).toString("base64") }), contentType: "application/json" });
+      return;
+    }
+    const statusMatch = /^\/draft\/([a-z0-9][a-z0-9-]{0,59})\/status$/.exec(url.pathname);
+    if (request.method === "POST" && statusMatch !== null) {
+      const id = statusMatch[1]!;
+      if (!validOrigin(request.headers.origin, request.headers.referer, origin) || !renderTokenOk(url.searchParams.get("token"), `draft:${id}`)) {
+        request.resume();
+        send(response, { status: 403, body: officeMessagePage(NOT_RECORDED, "error") });
+        return;
+      }
+      const body = await readBody(request, 2048);
+      try {
+        if (body === "too-large" || body === "invalid") throw new MapSpecError("Bad status.");
+        const status = recordRenderStatus(filePath, id, body);
+        if (status.state === "failed") recordError(filePath, `draft ${id}`, new Error(status.message), now());
+        send(response, { status: 204, body: "" });
+      } catch {
+        send(response, { status: 400, body: officeMessagePage(NOT_RECORDED, "error") });
+      }
+      return;
+    }
+    const draftMatch = /^\/draft\/([a-z0-9][a-z0-9-]{0,59})$/.exec(url.pathname);
+    if (request.method === "GET" && draftMatch !== null) {
+      const id = draftMatch[1]!;
+      const board = await exclusive(() => readStoryboard(studioPaths(filePath), id));
+      if (board === undefined) {
+        send(response, { status: 404, body: officeMessagePage("There is no storyboard for that video yet.", "missing") });
+        return;
+      }
+      const paths = mapPaths(filePath);
+      let spec;
+      try {
+        spec = readMapSpec(paths, id);
+      } catch {
+        spec = undefined;
+      }
+      const lang = url.searchParams.get("lang") === "my" ? "my" : "en";
+      const sections = scriptSections(dirname(filePath), id);
+      const timeline = readTimeline(voicePaths(filePath), id);
+      const audio = timeline === undefined ? undefined : audioPlan(id, timeline.shots, (spec?.shots ?? []) as never);
+      send(response, { status: 200, body: renderDraftPage(board as unknown as DraftBoard, spec, issueRenderToken(`draft:${id}`), draftInfo(paths, id, lang), timeline, lang, { title: sections.myTitle, lines: sections.myLines }, audio) });
+      return;
+    }
+    if (request.method === "POST" && draftMatch !== null) {
+      const id = draftMatch[1]!;
+      const type = request.headers["content-type"];
+      if (!validOrigin(request.headers.origin, request.headers.referer, origin) || typeof type !== "string" || !/^video\/mp4\b/.test(type) || !renderTokenOk(url.searchParams.get("token"), `draft:${id}`)) {
+        request.resume();
+        send(response, { status: 403, body: officeMessagePage(NOT_RECORDED, "error") });
+        return;
+      }
+      const bytes = await readBytes(request, RENDER_BODY_LIMIT);
+      if (bytes === "too-large" || bytes === "invalid") {
+        send(response, { status: 413, body: officeMessagePage("That video is too large.", "error") });
+        return;
+      }
+      try {
+        const lang = url.searchParams.get("lang") === "my" ? "my" : "en";
+        const saved = await exclusive(() => saveDraft(mapPaths(filePath), id, bytes, lang));
+        await exclusive(() => {
+          try {
+            const problems = recordDraftAssets(mapPaths(filePath).drafts, lang === "my" ? `${id}.my` : id, draftAssets(lang === "my" ? {} : (() => {
+              const tl = readTimeline(voicePaths(filePath), id);
+              let specShots: never[] = [];
+              try {
+                specShots = (readMapSpec(mapPaths(filePath), id)?.shots ?? []) as never[];
+              } catch {
+                specShots = [];
+              }
+              const plan = tl === undefined ? undefined : audioPlan(id, tl.shots, specShots);
+              return { voiceProvider: tl?.provider, music: [...(plan?.music ? [plan.music.id] : []), ...new Set((plan?.sfx ?? []).map((f) => f.id))] };
+            })()), undefined, now());
+            if (problems.some((p) => !p.includes("Test drafts only"))) recordError(filePath, `assets ${id}`, new Error(problems.join(" ")), now());
+          } catch (error) {
+            recordError(filePath, `assets ${id}`, error, now());
+          }
+        });
+        // A draft with a voice goes to the owner's review automatically (TikTok, next morning slot).
+        await exclusive(() => {
+          try {
+            if (readTimeline(voicePaths(filePath), id) === undefined) return;
+            const dataDir = dirname(filePath);
+            const platform = lang === "my" ? "facebook" : "tiktok";
+            if (reviewViews(dataDir, now()).some((v) => v.requestId === id && v.platform === platform && v.status === "waiting")) return;
+            const board = readStoryboard(studioPaths(filePath), id);
+            const seconds = readTimeline(voicePaths(filePath), id)?.totalSeconds ?? board?.totalSeconds ?? 0;
+            const caption = scriptCaption(dataDir, id, platform);
+            const gate = releaseGate(loadRules(), platform, seconds, caption);
+            if (!gate.ok) {
+              recordError(filePath, `review ${id}`, new Error(`Not sent to review: ${gate.problems.join(" ")}`), now());
+              return;
+            }
+            // playbook 2.2: Battle Atlas TikTok 08:00-13:00, Facebook (Myanmar) 21:30-23:30 Japan time
+            createPackage(dataDir, { requestId: id, platform, publishAt: platform === "facebook" ? nextSlot(now(), 21, 30) : nextSlot(now()), caption, checks: [...gate.notes, ...(readTimeline(voicePaths(filePath), id)?.checks ?? [])] }, now());
+          } catch (error) {
+            recordError(filePath, `review ${id}`, error, now());
+          }
+        });
+        send(response, { status: 200, body: JSON.stringify(saved), contentType: "application/json" });
+      } catch (error) {
+        send(response, { status: 400, body: officeMessagePage(error instanceof MapSpecError ? error.message : NOT_RECORDED, "error") });
+      }
+      return;
+    }
+    const renderMatch = /^\/render\/([a-z0-9][a-z0-9-]{0,59})(?:\/(\d{1,2}))?$/.exec(url.pathname);
+    if (request.method === "GET" && renderMatch !== null && renderMatch[2] === undefined) {
+      const id = renderMatch[1]!;
+      const paths = mapPaths(filePath);
+      let spec;
+      try {
+        spec = readMapSpec(paths, id);
+      } catch (error) {
+        send(response, { status: 422, body: officeMessagePage(error instanceof MapSpecError ? `The map spec has a problem: ${error.message}` : "The map spec could not be read.", "error") });
+        return;
+      }
+      send(response, spec === undefined ? { status: 404, body: officeMessagePage("There is no map spec for that video yet.", "missing") } : { status: 200, body: renderMapPage(spec, issueRenderToken(id), listRenders(paths, id)) });
+      return;
+    }
+    if (request.method === "POST" && renderMatch !== null && renderMatch[2] !== undefined) {
+      const id = renderMatch[1]!;
+      const type = request.headers["content-type"];
+      if (!validOrigin(request.headers.origin, request.headers.referer, origin) || typeof type !== "string" || !/^video\/(mp4|webm)\b/.test(type) || !renderTokenOk(url.searchParams.get("token"), id)) {
+        request.resume();
+        send(response, { status: 403, body: officeMessagePage(NOT_RECORDED, "error") });
+        return;
+      }
+      const bytes = await readBytes(request, RENDER_BODY_LIMIT);
+      if (bytes === "too-large" || bytes === "invalid") {
+        send(response, { status: 413, body: officeMessagePage("That clip is too large.", "error") });
+        return;
+      }
+      try {
+        const saved = await exclusive(() => saveRender(mapPaths(filePath), id, Number(renderMatch[2]), bytes));
+        send(response, { status: 200, body: JSON.stringify(saved), contentType: "application/json" });
+      } catch (error) {
+        send(response, { status: 400, body: officeMessagePage(error instanceof MapSpecError ? error.message : NOT_RECORDED, "error") });
+      }
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/today") {
+      const summary = await exclusive(() => deskState());
+      send(response, summary === null ? { status: 500, body: officeMessagePage("The posting desk log could not be read.", "error") } : { status: 200, body: renderTodayPage(summary, todayReviews(), todayFollowUp()) });
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/posts") {
+      send(response, await exclusive(() => renderPosts()));
+      return;
+    }
+    if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/classic")) {
+      send(response, await exclusive(() => renderOffice(url.pathname === "/")));
+      return;
+    }
+    const goalRoute = url.pathname === "/goals";
+    const channelRoute = url.pathname === "/channels";
+    const videoRoute = url.pathname === "/videos";
+    const retryRoute = url.pathname === "/retries";
+    const onboardingRoute = url.pathname === "/onboarding";
+    const bibleRoute = url.pathname === "/bible";
+    const textRoute = url.pathname === "/text-runs";
+    const ledgerRoute = url.pathname === "/ledger";
+    const decisionRoute = url.pathname === "/decisions";
+    const known = url.pathname === "/" || decisionRoute || goalRoute || channelRoute || videoRoute || retryRoute || onboardingRoute || textRoute || ledgerRoute || bibleRoute;
+    if (!known) {
+      request.resume();
+      send(response, { status: 404, body: officeMessagePage(NOT_RECORDED, "error") });
+      return;
+    }
+    const postRoute = decisionRoute || goalRoute || channelRoute || videoRoute || retryRoute || onboardingRoute || textRoute || ledgerRoute || bibleRoute;
+    if (request.method !== "POST" || !postRoute) {
+      request.resume();
+      const rejectedPage = bibleRoute ? NOT_BIBLE : ledgerRoute ? NOT_LEDGER : textRoute ? NOT_TEXT : onboardingRoute ? NOT_PILOT : goalRoute ? NOT_GOAL : channelRoute ? NOT_CHANNEL : videoRoute ? NOT_VIDEO : retryRoute ? NOT_RETRY : NOT_RECORDED;
+      send(response, { status: 405, body: officeMessagePage(rejectedPage, "error") });
+      return;
+    }
+    const rejected = bibleRoute ? NOT_BIBLE : ledgerRoute ? NOT_LEDGER : textRoute ? NOT_TEXT : onboardingRoute ? NOT_PILOT : goalRoute ? NOT_GOAL : channelRoute ? NOT_CHANNEL : videoRoute ? NOT_VIDEO : retryRoute ? NOT_RETRY : NOT_RECORDED;
+    if (url.search !== "") {
+      request.resume();
+      send(response, { status: 400, body: officeMessagePage(rejected, "error") });
+      return;
+    }
+    if (!validOrigin(request.headers.origin, request.headers.referer, origin)) {
+      request.resume();
+      send(response, { status: 403, body: officeMessagePage(rejected, "error") });
+      return;
+    }
+    if (!validContentType(request.headers["content-type"])) {
+      request.resume();
+      send(response, { status: 400, body: officeMessagePage(rejected, "error") });
+      return;
+    }
+    const body = await readBody(request, bibleRoute ? BIBLE_BODY_LIMIT : ledgerRoute ? LEDGER_BODY_LIMIT : textRoute ? TEXT_BODY_LIMIT : onboardingRoute ? PILOT_BODY_LIMIT : goalRoute ? GOAL_BODY_LIMIT : channelRoute ? CHANNEL_BODY_LIMIT : videoRoute ? VIDEO_BODY_LIMIT : retryRoute ? RETRY_BODY_LIMIT : DECISION_BODY_LIMIT);
+    if (body === "too-large" || body === "invalid") {
+      send(response, { status: 400, body: officeMessagePage(rejected, "error") });
+      return;
+    }
+    if (goalRoute) {
+      const form = parseGoalFields(body);
+      if (form === undefined) {
+        send(response, { status: 400, body: officeMessagePage(NOT_GOAL, "error") });
+        return;
+      }
+      send(response, await exclusive(() => applyGoal(form)));
+      return;
+    }
+    if (channelRoute) {
+      const form = parseChannelFields(body);
+      if (form === undefined) {
+        send(response, { status: 400, body: officeMessagePage(NOT_CHANNEL, "error") });
+        return;
+      }
+      send(response, await exclusive(() => applyChannel(form)));
+      return;
+    }
+    if (videoRoute) {
+      const form = parseVideoFields(body);
+      if (form === undefined) {
+        send(response, { status: 400, body: officeMessagePage(NOT_VIDEO, "error") });
+        return;
+      }
+      send(response, await exclusive(() => applyVideo(form)));
+      return;
+    }
+    if (retryRoute) {
+      const form = parseRetryFields(body);
+      if (form === undefined) {
+        send(response, { status: 400, body: officeMessagePage(NOT_RETRY, "error") });
+        return;
+      }
+      send(response, await exclusive(() => applyRetry(form)));
+      return;
+    }
+    if (bibleRoute) {
+      const form = parseBibleFields(body);
+      if (form === undefined) {
+        send(response, { status: 400, body: officeMessagePage(NOT_BIBLE, "error") });
+        return;
+      }
+      send(response, await exclusive(() => applyBible(form)));
+      return;
+    }
+    if (onboardingRoute) {
+      const form = parseOnboardingFields(body);
+      if (form === undefined) {
+        send(response, { status: 400, body: officeMessagePage(NOT_PILOT, "error") });
+        return;
+      }
+      send(response, await exclusive(() => applyOnboarding(form)));
+      return;
+    }
+    if (ledgerRoute) {
+      const form = parseLedgerFields(body);
+      if (form === undefined) {
+        send(response, { status: 400, body: officeMessagePage(NOT_LEDGER, "error") });
+        return;
+      }
+      send(response, await exclusive(() => applyLedger(form)));
+      return;
+    }
+    if (textRoute) {
+      const form = parseTextFields(body);
+      if (form === undefined) {
+        send(response, { status: 400, body: officeMessagePage(NOT_TEXT, "error") });
+        return;
+      }
+      send(response, await exclusive(() => applyTextRun(form)));
+      return;
+    }
+    const form = parseFields(body);
+    if (form === undefined) {
+      send(response, { status: 400, body: officeMessagePage(NOT_RECORDED, "error") });
+      return;
+    }
+    const outcome = await exclusive(() => applyDecision(form));
+    send(response, outcome);
+  }
+}
+
+function taskExists(records: readonly LogRecord[], taskId: string): boolean {
+  for (const record of records) {
+    if (
+      (record.recordType === "task_event" || record.recordType === "approval_request" || record.recordType === "video" || record.recordType === "artifact") &&
+      record.taskId === taskId
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sameChannel(record: ChannelForm, form: ChannelForm): boolean {
+  return record.channelId === form.channelId
+    && record.name === form.name
+    && record.audience === form.audience
+    && record.style === form.style
+    && record.language === form.language
+    && record.platform === form.platform
+    && record.budgetAmount === form.budgetAmount
+    && record.budgetCurrency === form.budgetCurrency
+    && record.publishingRules === form.publishingRules;
+}
+
+function pendingFor(records: readonly LogRecord[], requestId: string): ApprovalRequest | undefined {
+  const key = requestId.toLowerCase();
+  for (const row of officeSnapshot(records)) {
+    const pending = row.pendingRequest;
+    if (Object.hasOwn(row, "pendingRequest") && pending !== undefined && pending.requestId.toLowerCase() === key) {
+      return pending;
+    }
+  }
+  return undefined;
+}
+
+function send(response: ServerResponse, result: HttpResult): void {
+  const headers: Record<string, string | number> = {
+    "content-type": result.contentType ?? "text/html; charset=utf-8",
+    "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self'; img-src 'self'; media-src 'self'; font-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "same-origin",
+    "cache-control": "no-store",
+    "content-length": Buffer.byteLength(result.body),
+  };
+  if (result.location !== undefined) {
+    headers.location = result.location;
+  }
+  response.writeHead(result.status, headers);
+  response.end(result.body);
+}
+
+function isLoopback(address: string | undefined): boolean {
+  return address === LOOPBACK_HOST;
+}
+
+function parseRequestUrl(raw: string | undefined, origin: string): URL | undefined {
+  try {
+    return new URL(raw ?? "/", origin);
+  } catch {
+    return undefined;
+  }
+}
+
+function validOrigin(
+  originHeader: string | string[] | undefined,
+  refererHeader: string | string[] | undefined,
+  origin: string,
+): boolean {
+  if (Array.isArray(originHeader) || Array.isArray(refererHeader)) {
+    return false;
+  }
+  if (originHeader !== undefined) {
+    return originHeader === origin;
+  }
+  return refererHeader === origin;
+}
+
+function validContentType(value: string | string[] | undefined): boolean {
+  if (typeof value !== "string") {
+    return false;
+  }
+  const [type, ...params] = value.split(";").map((part) => part.trim().toLowerCase());
+  if (type !== "application/x-www-form-urlencoded") {
+    return false;
+  }
+  return params.length === 0 || (params.length === 1 && params[0] === "charset=utf-8");
+}
+
+// Streams an MP4 with Range support so the video player can seek.
+function sendVideo(request: IncomingMessage, response: ServerResponse, file: string): void {
+  const size = statSync(file).size;
+  const base: Record<string, string | number> = {
+    "content-type": "video/mp4",
+    "accept-ranges": "bytes",
+    "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+    "x-content-type-options": "nosniff",
+    "cache-control": "no-store",
+  };
+  const range = /^bytes=(\d*)-(\d*)$/.exec(String(request.headers.range ?? ""));
+  if (range !== null && (range[1] !== "" || range[2] !== "")) {
+    let start = range[1] === "" ? size - Number(range[2]) : Number(range[1]);
+    let end = range[1] === "" || range[2] === "" ? size - 1 : Number(range[2]);
+    start = Math.max(0, start);
+    end = Math.min(size - 1, end);
+    if (start > end || start >= size) {
+      response.writeHead(416, { ...base, "content-range": `bytes */${size}` });
+      response.end();
+      return;
+    }
+    response.writeHead(206, { ...base, "content-range": `bytes ${start}-${end}/${size}`, "content-length": end - start + 1 });
+    createReadStream(file, { start, end }).pipe(response);
+    return;
+  }
+  response.writeHead(200, { ...base, "content-length": size });
+  createReadStream(file).pipe(response);
+}
+
+function readBytes(request: IncomingMessage, limit: number): Promise<Buffer | "too-large" | "invalid"> {
+  const declared = request.headers["content-length"];
+  if (declared !== undefined && (Array.isArray(declared) || !/^\d+$/.test(declared) || Number(declared) > limit)) {
+    request.resume();
+    return Promise.resolve("too-large");
+  }
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+    const finish = (result: Buffer | "too-large" | "invalid"): void => {
+      if (!settled) {
+        settled = true;
+        resolve(result);
+      }
+    };
+    request.on("data", (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > limit) {
+        request.resume();
+        finish("too-large");
+        return;
+      }
+      chunks.push(chunk);
+    });
+    request.on("end", () => finish(Buffer.concat(chunks)));
+    request.on("error", () => finish("invalid"));
+  });
+}
+
+function readBody(request: IncomingMessage, limit: number): Promise<string | "too-large" | "invalid"> {
+  const declared = request.headers["content-length"];
+  if (declared !== undefined && (Array.isArray(declared) || !/^\d+$/.test(declared) || Number(declared) > limit)) {
+    request.resume();
+    return Promise.resolve("too-large");
+  }
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+    const finish = (result: string | "too-large" | "invalid"): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      resolve(result);
+    };
+    request.on("data", (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > limit) {
+        request.resume();
+        finish("too-large");
+        return;
+      }
+      chunks.push(chunk);
+    });
+    request.on("end", () => {
+      if (settled) {
+        return;
+      }
+      try {
+        finish(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+      } catch {
+        finish("invalid");
+      }
+    });
+    request.on("error", () => {
+      finish("invalid");
+    });
+  });
+}
+
+function parseFields(raw: string): DecisionForm | undefined {
+  if (raw.length === 0) {
+    return undefined;
+  }
+  const seen = new Set<string>();
+  const values = new Map<string, string>();
+  for (const part of raw.split("&")) {
+    if (part.length === 0) {
+      return undefined;
+    }
+    const separator = part.indexOf("=");
+    if (separator <= 0) {
+      return undefined;
+    }
+    const name = decodePart(part.slice(0, separator));
+    const value = decodePart(part.slice(separator + 1));
+    if (name === undefined || value === undefined || !(ALLOWED_FIELDS as readonly string[]).includes(name) || seen.has(name)) {
+      return undefined;
+    }
+    seen.add(name);
+    values.set(name, value);
+  }
+  if (seen.size !== ALLOWED_FIELDS.length) {
+    return undefined;
+  }
+  const requestId = values.get("requestId");
+  const decision = values.get("decision");
+  const stage = values.get("stage");
+  const csrfToken = values.get("csrfToken");
+  if (
+    requestId === undefined ||
+    !UUID_PATTERN.test(requestId) ||
+    (decision !== "approved" && decision !== "rejected") ||
+    (stage !== "review" && stage !== "commit") ||
+    csrfToken === undefined ||
+    csrfToken.length === 0 ||
+    csrfToken.length > 256
+  ) {
+    return undefined;
+  }
+  return { requestId, decision, stage, csrfToken };
+}
+
+const ALLOWED_ONBOARDING_FIELDS = ["stage", "csrfToken"] as const;
+
+function parseOnboardingFields(raw: string): OnboardingForm | undefined {
+  if (raw.length === 0) {
+    return undefined;
+  }
+  const seen = new Set<string>();
+  const values = new Map<string, string>();
+  for (const part of raw.split("&")) {
+    if (part.length === 0) {
+      return undefined;
+    }
+    const separator = part.indexOf("=");
+    if (separator <= 0) {
+      return undefined;
+    }
+    const name = decodePart(part.slice(0, separator));
+    const value = decodePart(part.slice(separator + 1));
+    if (name === undefined || value === undefined || !(ALLOWED_ONBOARDING_FIELDS as readonly string[]).includes(name) || seen.has(name)) {
+      return undefined;
+    }
+    seen.add(name);
+    values.set(name, value);
+  }
+  if (seen.size !== ALLOWED_ONBOARDING_FIELDS.length) {
+    return undefined;
+  }
+  const stage = values.get("stage");
+  const csrfToken = values.get("csrfToken");
+  if (
+    (stage !== "review" && stage !== "commit") ||
+    csrfToken === undefined ||
+    csrfToken.length === 0 ||
+    csrfToken.length > 256
+  ) {
+    return undefined;
+  }
+  return { stage, csrfToken };
+}
+
+const TARGET_TEXT_FIELDS = ["episodeNumber", "episodeTitle", "brief"] as const;
+const ALLOWED_TEXT_FIELDS = ["stage", "decision", "csrfToken", ...TARGET_TEXT_FIELDS] as const;
+
+function parseTextFields(raw: string): TextRunForm | undefined {
+  if (raw.length === 0) {
+    return undefined;
+  }
+  const seen = new Set<string>();
+  const values = new Map<string, string>();
+  for (const part of raw.split("&")) {
+    if (part.length === 0) {
+      return undefined;
+    }
+    const separator = part.indexOf("=");
+    if (separator <= 0) {
+      return undefined;
+    }
+    const name = decodePart(part.slice(0, separator));
+    const value = decodePart(part.slice(separator + 1));
+    if (name === undefined || value === undefined || !(ALLOWED_TEXT_FIELDS as readonly string[]).includes(name) || seen.has(name)) {
+      return undefined;
+    }
+    seen.add(name);
+    values.set(name, value);
+  }
+  const stage = values.get("stage");
+  const decision = values.get("decision");
+  const csrfToken = values.get("csrfToken");
+  // The three target fields are required together on the save-target step and refused on every other step.
+  const targetStep = stage === "commit" && decision === "target";
+  const targetFields = TARGET_TEXT_FIELDS.filter((name) => seen.has(name)).length;
+  if (targetFields !== (targetStep ? TARGET_TEXT_FIELDS.length : 0) || seen.size !== 3 + targetFields) {
+    return undefined;
+  }
+  if (
+    (stage !== "review" && stage !== "commit") ||
+    (decision !== "review" && decision !== "target" && decision !== "approved" && decision !== "rejected") ||
+    csrfToken === undefined ||
+    csrfToken.length === 0 ||
+    csrfToken.length > 256
+  ) {
+    return undefined;
+  }
+  if (!targetStep) {
+    return { stage, decision, csrfToken };
+  }
+  return {
+    stage,
+    decision,
+    csrfToken,
+    episodeNumber: values.get("episodeNumber") ?? "",
+    episodeTitle: values.get("episodeTitle") ?? "",
+    brief: values.get("brief") ?? "",
+  };
+}
+
+function parseGoalFields(raw: string): GoalForm | undefined {
+  if (raw.length === 0) {
+    return undefined;
+  }
+  const seen = new Set<string>();
+  const values = new Map<string, string>();
+  for (const part of raw.split("&")) {
+    if (part.length === 0) {
+      return undefined;
+    }
+    const separator = part.indexOf("=");
+    if (separator <= 0) {
+      return undefined;
+    }
+    const name = decodePart(part.slice(0, separator));
+    const value = decodePart(part.slice(separator + 1));
+    if (name === undefined || value === undefined || !(ALLOWED_GOAL_FIELDS as readonly string[]).includes(name) || seen.has(name)) {
+      return undefined;
+    }
+    seen.add(name);
+    values.set(name, value);
+  }
+  if (seen.size !== ALLOWED_GOAL_FIELDS.length) {
+    return undefined;
+  }
+  const taskId = values.get("taskId");
+  const description = values.get("description");
+  const stage = values.get("stage");
+  const csrfToken = values.get("csrfToken");
+  if (
+    taskId === undefined ||
+    description === undefined ||
+    !validGoalText(taskId) ||
+    !validGoalText(description) ||
+    (stage !== "review" && stage !== "commit") ||
+    csrfToken === undefined ||
+    csrfToken.length === 0 ||
+    csrfToken.length > 256
+  ) {
+    return undefined;
+  }
+  return { taskId, description, stage, csrfToken };
+}
+
+function validGoalText(value: string): boolean {
+  return value.trim().length > 0 && value.length <= TEXT_LIMIT && !value.includes("\u0000");
+}
+
+function parseChannelFields(raw: string): ChannelForm | undefined {
+  const values = readForm(raw, ALLOWED_CHANNEL_FIELDS);
+  if (values === undefined) {
+    return undefined;
+  }
+  const stage = values.get("stage");
+  const csrfToken = values.get("csrfToken");
+  const fields = ["channelId", "name", "audience", "style", "language", "platform", "budgetAmount", "budgetCurrency", "publishingRules"] as const;
+  const channelId = values.get("channelId") ?? "";
+  if ((stage !== "review" && stage !== "commit") || !validToken(csrfToken) || fields.some((name) => !validGoalText(values.get(name) ?? "")) || !CHANNEL_ID_PATTERN.test(channelId) || UUID_PATTERN.test(channelId) || !MONEY_PATTERN.test(values.get("budgetAmount") ?? "")) {
+    return undefined;
+  }
+  return {
+    channelId: values.get("channelId") ?? "",
+    name: values.get("name") ?? "",
+    audience: values.get("audience") ?? "",
+    style: values.get("style") ?? "",
+    language: values.get("language") ?? "",
+    platform: values.get("platform") ?? "",
+    budgetAmount: values.get("budgetAmount") ?? "",
+    budgetCurrency: values.get("budgetCurrency") ?? "",
+    publishingRules: values.get("publishingRules") ?? "",
+    stage,
+    csrfToken: csrfToken ?? "",
+  };
+}
+
+function parseVideoFields(raw: string): VideoForm | undefined {
+  const values = readForm(raw, ALLOWED_VIDEO_FIELDS);
+  if (values === undefined) {
+    return undefined;
+  }
+  const stage = values.get("stage");
+  const csrfToken = values.get("csrfToken");
+  if ((stage !== "review" && stage !== "commit") || !validToken(csrfToken) || !validGoalText(values.get("channelId") ?? "") || !validGoalText(values.get("taskId") ?? "") || !validGoalText(values.get("description") ?? "")) {
+    return undefined;
+  }
+  return {
+    channelId: values.get("channelId") ?? "",
+    taskId: values.get("taskId") ?? "",
+    description: values.get("description") ?? "",
+    stage,
+    csrfToken: csrfToken ?? "",
+  };
+}
+
+function parseRetryFields(raw: string): RetryForm | undefined {
+  const values = readForm(raw, ALLOWED_RETRY_FIELDS);
+  if (values === undefined) {
+    return undefined;
+  }
+  const stage = values.get("stage");
+  const kind = values.get("kind");
+  const csrfToken = values.get("csrfToken");
+  if ((stage !== "review" && stage !== "commit") || (kind !== "image" && kind !== "voice" && kind !== "publish") || !validToken(csrfToken) || !validGoalText(values.get("taskId") ?? "")) {
+    return undefined;
+  }
+  return { taskId: values.get("taskId") ?? "", kind, stage, csrfToken: csrfToken ?? "" };
+}
+
+// Micros as USD with six decimals, for exact amounts.
+function microsToUsd(micros: bigint): string {
+  const sign = micros < 0n ? "-" : "";
+  const value = micros < 0n ? -micros : micros;
+  return `${sign}${value / 1_000_000n}.${(value % 1_000_000n).toString().padStart(6, "0")}`;
+}
+
+function parseBibleFields(raw: string): BibleForm | undefined {
+  const values = readForm(raw, ALLOWED_BIBLE_FIELDS);
+  const stage = values?.get("stage");
+  const csrfToken = values?.get("csrfToken");
+  const channelId = values?.get("channelId");
+  const text = values?.get("text");
+  if (stage !== "commit" || !validToken(csrfToken) || channelId === undefined || channelId.length === 0 || channelId.length > 64 || text === undefined) {
+    return undefined;
+  }
+  return { stage, csrfToken, channelId, text };
+}
+
+function readForm(raw: string, allowed: readonly string[]): Map<string, string> | undefined {
+  if (raw.length === 0) {
+    return undefined;
+  }
+  const seen = new Set<string>();
+  const values = new Map<string, string>();
+  for (const part of raw.split("&")) {
+    if (part.length === 0) {
+      return undefined;
+    }
+    const separator = part.indexOf("=");
+    if (separator <= 0) {
+      return undefined;
+    }
+    const name = decodePart(part.slice(0, separator));
+    const value = decodePart(part.slice(separator + 1));
+    if (name === undefined || value === undefined || !allowed.includes(name) || seen.has(name)) {
+      return undefined;
+    }
+    seen.add(name);
+    values.set(name, value);
+  }
+  if (seen.size !== allowed.length) {
+    return undefined;
+  }
+  return values;
+}
+
+function validToken(value: string | undefined): value is string {
+  return value !== undefined && value.length > 0 && value.length <= 256;
+}
+
+function decodePart(value: string): string | undefined {
+  if (/%(?![0-9A-Fa-f]{2})/.test(value)) {
+    return undefined;
+  }
+  try {
+    return decodeURIComponent(value.replaceAll("+", " "));
+  } catch {
+    return undefined;
+  }
+}
+
+function sameLedger(record: LedgerForm, form: LedgerForm): boolean {
+  return record.kind === form.kind
+    && record.channelId === form.channelId
+    && record.provider === form.provider
+    && record.credits === form.credits
+    && record.jpyAmount === form.jpyAmount
+    && record.spentOn === form.spentOn
+    && record.output === form.output
+    && record.outcome === form.outcome
+    && record.name === form.name
+    && record.providerJobId === form.providerJobId
+    && record.model === form.model
+    && record.voice === form.voice
+    && record.constraint === form.constraint;
+}
+
+function parseLedgerFields(raw: string): LedgerForm | undefined {
+  const kind = peekLedgerKind(raw);
+  if (kind === undefined) {
+    return undefined;
+  }
+  const allowed = kind === "external_spend"
+    ? ALLOWED_SPEND_FIELDS
+    : kind === "character_reference"
+      ? ALLOWED_REFERENCE_FIELDS
+      : kind === "character_voice"
+        ? ALLOWED_VOICE_FIELDS
+        : ALLOWED_CONSTRAINT_FIELDS;
+  const values = readForm(raw, allowed);
+  if (values === undefined || values.get("kind") !== kind) {
+    return undefined;
+  }
+  const stage = values.get("stage");
+  const csrfToken = values.get("csrfToken");
+  const channelId = values.get("channelId") ?? "";
+  if ((stage !== "review" && stage !== "commit") || !validToken(csrfToken) || !CHANNEL_ID_PATTERN.test(channelId) || UUID_PATTERN.test(channelId)) {
+    return undefined;
+  }
+  const form = blankParsedLedger(kind, stage, csrfToken, channelId);
+  if (kind === "external_spend") {
+    const provider = values.get("provider") ?? "";
+    const credits = values.get("credits") ?? "";
+    const jpyAmount = values.get("jpyAmount") ?? "";
+    const spentOn = values.get("spentOn") ?? "";
+    const output = values.get("output") ?? "";
+    const outcome = values.get("outcome") ?? "";
+    if (!validGoalText(provider) || !DECIMAL_PATTERN.test(credits) || !MONEY_PATTERN.test(jpyAmount) || !DATE_PATTERN.test(spentOn) || !validGoalText(output) || (outcome !== "success" && outcome !== "failed")) {
+      return undefined;
+    }
+    return { ...form, provider, credits, jpyAmount, spentOn, output, outcome };
+  }
+  if (kind === "character_reference") {
+    const name = values.get("name") ?? "";
+    const providerJobId = values.get("providerJobId") ?? "";
+    const model = values.get("model") ?? "";
+    if (!validGoalText(name) || !validGoalText(providerJobId) || !validGoalText(model)) {
+      return undefined;
+    }
+    return { ...form, name, providerJobId, model };
+  }
+  if (kind === "character_voice") {
+    const name = values.get("name") ?? "";
+    const voice = values.get("voice") ?? "";
+    if (!validGoalText(name) || !validGoalText(voice)) {
+      return undefined;
+    }
+    return { ...form, name, voice };
+  }
+  const constraint = values.get("text") ?? "";
+  if (!validGoalText(constraint)) {
+    return undefined;
+  }
+  return { ...form, constraint };
+}
+
+function blankParsedLedger(kind: OfficeLedgerKind, stage: Stage, csrfToken: string, channelId: string): LedgerForm {
+  return {
+    kind,
+    stage,
+    csrfToken,
+    channelId,
+    provider: "",
+    credits: "",
+    jpyAmount: "",
+    spentOn: "",
+    output: "",
+    outcome: "",
+    name: "",
+    providerJobId: "",
+    model: "",
+    voice: "",
+    constraint: "",
+  };
+}
+
+function peekLedgerKind(raw: string): OfficeLedgerKind | undefined {
+  for (const part of raw.split("&")) {
+    const separator = part.indexOf("=");
+    if (separator <= 0) {
+      continue;
+    }
+    const name = decodePart(part.slice(0, separator));
+    const value = decodePart(part.slice(separator + 1));
+    if (name === "kind" && (value === "external_spend" || value === "character_reference" || value === "character_voice" || value === "provider_constraint")) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+function parseFileArgument(argv: readonly string[]): string | undefined {
+  if (argv.length !== 2 || argv[0] !== "--file") {
+    return undefined;
+  }
+  const file = argv[1];
+  if (file === undefined || file.length === 0 || file.startsWith("--")) {
+    return undefined;
+  }
+  return file;
+}
+
+const entry = process.argv[1];
+if (entry !== undefined && import.meta.url === pathToFileURL(entry).href) {
+  const file = parseFileArgument(process.argv.slice(2));
+  if (file === undefined) {
+    process.stderr.write("missing --file\n");
+    process.exit(1);
+  }
+  const wanted = Number(process.env.OFFICE_PORT ?? "");
+  const fixedPort = Number.isInteger(wanted) && wanted >= 1024 && wanted <= 65535 ? wanted : 0;
+  // The only outside call the office makes: the free weather forecast for the laptop's area (D-052).
+  const send = globalThis["fetch"] as typeof fetch;
+  const platformFetch: WeatherFetch = (url) => send(url, { signal: AbortSignal.timeout(10_000) });
+  // Anything unexpected is written to the error log (no secrets) before the office stops.
+  process.on("uncaughtException", (error) => {
+    recordError(resolveLogPath(file), "office process", error);
+    process.exit(1);
+  });
+  void startOfficeServer({ filePath: resolveLogPath(file), port: fixedPort, weatherFetch: platformFetch }).then(
+    (running) => {
+      process.stdout.write(`listening ${running.origin}\n`);
+    },
+    () => {
+      process.stderr.write("cannot read file\n");
+      process.exit(1);
+    },
+  );
+}

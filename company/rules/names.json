@@ -1,0 +1,31 @@
+{
+  "note": "Shared name and term dictionary (playbook section 12.2). 'say' is how the English voice should pronounce the name; 'my' is the Burmese spelling. Entries with status 'proposed' were written by Claude and need the owner's check; 'my': null means keep the name in Latin letters in Burmese text.",
+  "names": [
+    { "en": "Goguryeo", "say": "Go-goo-ryuh", "my": null, "status": "proposed" },
+    { "en": "Eulji Mundeok", "say": "Ool-jee Moon-dock", "my": null, "status": "proposed" },
+    { "en": "Yuwen Shu", "say": "Yoo-when Shoo", "my": null, "status": "proposed" },
+    { "en": "Yu Zhongwen", "say": "Yoo Jong-when", "my": null, "status": "proposed" },
+    { "en": "Liaodong", "say": "Lyow-dong", "my": null, "status": "proposed" },
+    { "en": "Salsu", "say": "Sahl-soo", "my": null, "status": "proposed" },
+    { "en": "Cheongcheon", "say": "Chung-chun", "my": null, "status": "proposed" },
+    { "en": "Pyongyang", "say": "Pyong-yang", "my": "ပြုံယမ်း", "status": "proposed" },
+    { "en": "Myeongnyang", "say": "Myung-nyang", "my": null, "status": "proposed" },
+    { "en": "Yi Sun-sin", "say": "Yee Soon-shin", "my": null, "status": "proposed" },
+    { "en": "Joseon", "say": "Jo-sun", "my": null, "status": "proposed" },
+    { "en": "Ansi", "say": "Ahn-shee", "my": null, "status": "proposed" },
+    { "en": "Taizong", "say": "Tie-dzong", "my": null, "status": "proposed" },
+    { "en": "Sui", "say": "Sway", "my": null, "status": "proposed" },
+    { "en": "Tang", "say": "Tahng", "my": null, "status": "proposed" }
+  ],
+  "terms": [
+    { "en": "dynasty", "my": "မင်းဆက်", "status": "owner" },
+    { "en": "kingdom", "my": "နိုင်ငံ", "status": "owner" },
+    { "en": "emperor", "my": "ဧကရာဇ်", "status": "owner" },
+    { "en": "general", "my": "ဗိုလ်ချုပ်", "status": "owner" },
+    { "en": "army", "my": "တပ်မတော်", "status": "owner" },
+    { "en": "fortress", "my": "ခံတပ်", "status": "owner" },
+    { "en": "siege", "my": "ဝိုင်းရံတိုက်ခိုက်မှု", "status": "owner" },
+    { "en": "river", "my": "မြစ်", "status": "owner" },
+    { "en": "capital", "my": "မြို့တော်", "status": "owner" }
+  ]
+}

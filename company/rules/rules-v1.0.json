@@ -1,0 +1,24 @@
+{
+  "version": "1.0",
+  "source": "docs/PLAYBOOK.md (version 1.0, 2026-11-30)",
+  "operationalHandover": false,
+  "language": { "ownerReports": "my" },
+  "platforms": {
+    "tiktok": { "minSecondsExclusive": 60, "maxSeconds": 180, "width": 1080, "height": 1920, "fps": 30, "noOffPlatformCta": true, "aiLabelWhenRealistic": true },
+    "youtube_shorts": { "maxSeconds": 180, "width": 1080, "height": 1920, "fps": 30, "linkRelatedVideo": true, "aiDisclosureWhenRealistic": true },
+    "youtube": { "minSeconds": 480, "maxSeconds": 720, "width": 1920, "height": 1080, "fps": 30, "loudnessLufs": -14, "aiDisclosureWhenRealistic": true },
+    "facebook": { "minSecondsExclusive": 60, "noYouTubeBranding": true, "language": "my" }
+  },
+  "safeArea": { "bottomPx": 350, "rightPx": 120 },
+  "audio": { "integratedLufs": -14, "toleranceLufs": 1, "bedConstant": true, "bedBelowVoiceDb": 10, "maxSfxSeconds": 3 },
+  "review": { "readyByDayBefore": "18:00", "dueByDayBefore": "22:00", "rejectNeedsReason": true },
+  "captionMaxChars": 2200,
+  "bannedInCaption": {
+    "tiktok": ["youtube.com", "youtu.be", "subscribe on youtube", "watch on youtube", "link in description"],
+    "facebook": ["youtube.com", "youtu.be", "subscribe", "search on youtube"]
+  },
+  "escalate": ["politics", "myanmar politics", "election", "ethnic conflict"],
+  "changelog": [
+    "2026-11-30 | v1.0 | first rulebook from docs/PLAYBOOK.md | owner | rollback: none"
+  ]
+}

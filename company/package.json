@@ -1,0 +1,21 @@
+{
+  "name": "@ai-agent-company/core",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --experimental-strip-types --test \"test/**/*.test.ts\"",
+    "replay": "node --experimental-strip-types src/cli.ts replay",
+    "office": "node --experimental-strip-types src/office-server.ts"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  }
+}

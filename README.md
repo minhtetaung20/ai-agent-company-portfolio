@@ -1,0 +1,86 @@
+# AI Agents Company
+
+**An autonomous content studio run by AI agents, with a human owner who approves every release.**
+
+The software plans, writes, illustrates, voices, edits and packages short history videos for a multi-platform
+channel (TikTok, YouTube, Facebook), in English and Burmese, on a single Windows laptop. A Chief agent takes the
+owner's requests and delegates to floor managers, who hand work to their staff. Nothing is published, paid for or
+deleted without the owner's approval, and every paid step stays inside a monthly budget.
+
+> Portfolio copy of a private project. Channel data, scripts, licensed media and map data are not included.
+
+---
+
+## What it does
+
+| Stage | What happens |
+|---|---|
+| **Plan** | A topic queue and a daily planner create script requests inside daily and monthly money limits. |
+| **Write** | Four Claude agents in sequence: fact-checker (with sources), scriptwriter, shot planner, Burmese translator. Each reads the *lessons* that concern it. |
+| **Storyboard** | The shot plan becomes a timed storyboard; quality checks (hook within 3 s, no gaps, length > 60 s for TikTok) block bad plans. |
+| **Maps** | A WebGL renderer (Three.js) draws relief maps, a zooming globe, region washes, animated arrows, fortresses and labels in a paper-and-ink style, for free. |
+| **Voice** | Narration is spoken per short chunk, checked for duration/character ratio and duplicates, and drives the timing of every shot and subtitle. |
+| **Edit** | The draft cut composes maps, cards, word-highlighted subtitles (or Burmese subtitles shaped by HarfBuzz), voice, music bed and SFX, normalises to −14 LUFS and encodes H.264 + AAC with WebCodecs into a hand-written MP4 muxer. |
+| **Review** | Each video reaches the owner by 18:00 the day before posting. Approve, or reject with a reason: the reason becomes a lesson and, if the script is at fault, a revision request. |
+| **Package** | Approved videos become posting packages: file, caption, title/description with sources, AI-label decision, and step-by-step posting notes in Burmese. |
+| **Learn** | 24 h after posting, the numbers are analysed shot by shot (retention drops tied to what was on screen), and weak points feed the next videos. |
+| **Engage** | A comment inbox sorts comments and drafts polite replies in the commenter's language; spam, insults and sensitive topics go to the owner. |
+
+## Architecture
+
+```mermaid
+flowchart LR
+  Owner((Owner)) -- requests / approvals --> Chief
+  Chief --> Scripts[Script Desk] & Studio[Video Studio] & Posting[Posting Desk] & Analytics & Finance
+  Scripts -->|Claude agents + lessons| Storyboard
+  Storyboard --> MapPlanner[Map planner] --> Renderer[WebGL map renderer]
+  Storyboard --> Voice[Voice chunks + QA]
+  Renderer & Voice --> Draft[Draft cut: WebCodecs H.264/AAC + MP4 muxer]
+  Draft --> Gate{Rulebook quality gate}
+  Gate --> Review[Owner review<br/>day before posting]
+  Review -- approve --> Package[Posting package]
+  Review -- reject + reason --> Lessons[(Lessons)]
+  Package --> Analytics --> Lessons
+  Lessons --> Scripts
+  Budget[(Monthly budget)] -.gates every paid call.-> Scripts & MapPlanner & Chief
+```
+
+The office itself is a 3D New York tower (Three.js) whose floors are the departments; agents sit, walk and take
+coffee breaks, the city follows Japan's time, season and live weather, and each floor opens its desk page.
+
+## Engineering choices
+
+- **Node 24 + TypeScript without a build step** (`--experimental-strip-types`), strict compiler options, one dependency (`three`).
+- **Append-only JSONL logs** as the system of record (events, scripts, money, reviews, lessons, analytics, inbox), with daily backups and a health page.
+- **Local-first and safe by default**: the server listens on loopback only, every form uses a one-time CSRF token and an origin check, pages ship a strict Content-Security-Policy, and API keys live only in Windows Credential Manager.
+- **Money is a gate, not a report**: each Claude call reserves its worst-case cost first and is refused if it could pass the per-call ceiling, the daily cap or the monthly budget.
+- **Frame-exact video in the browser**: frames are drawn at exact timestamps and encoded with WebCodecs, so a slow laptop takes longer but never drops frames; audio is mixed and loudness-normalised in JavaScript.
+- **Playbook as code**: platform rules (length, captions, AI labels, safe areas, loudness) live in a versioned rules file and block releases that break them.
+- **Decision log**: every behaviour change is recorded with its reason and consequence (`docs/DECISIONS.md`, 60+ entries).
+- **Tests**: 366 automated tests (`node --test`) covering money limits, security checks, pipelines and pages.
+
+## Repository layout
+
+```
+company/src      server, agents, pipelines, pages (TypeScript)
+company/public   browser code: 3D office, map renderer, draft cut / encoder
+company/rules    platform rulebook, name dictionary, asset and license registry
+company/test     automated tests
+scripts          Windows starters (PowerShell), map asset builder (Python)
+docs             decision log
+```
+
+## Running
+
+Requires Windows, Node 24 and Microsoft Edge (WebGL + WebCodecs). `npm test` and `npm run typecheck` in
+`company/`. The full pipeline needs private assets (map data, licensed media) and API keys that are not part of
+this copy; some tests that read those assets are expected to fail here.
+
+## Status
+
+Build and test phase: the whole path from topic to approved posting package runs on the laptop. Paid voice and
+image providers, and platform APIs for posting and analytics, are connected only after the owner's approval.
+
+---
+
+© 2026. All rights reserved. Shown as a portfolio; no license is granted to reuse the code.
