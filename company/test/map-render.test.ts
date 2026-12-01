@@ -4,6 +4,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { MapSpecError, assetFile, listRenders, mapPaths, renderMapPage, saveRender, validateMapSpec } from "../src/map-render.ts";
 import { startOfficeServer } from "../src/office-server.ts";
@@ -19,6 +20,9 @@ const SPEC = {
 };
 
 const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypisom"), Buffer.alloc(40)]);
+
+// The public portfolio copy leaves out the map data and fonts (licenses); these tests then say so and skip.
+const MAP_DATA_SKIP = existsSync(fileURLToPath(new URL("../../assets/maps/maps.json", import.meta.url))) ? false : "map data is not in this copy";
 
 test("map specs are checked before anything is drawn", () => {
   assert.equal(validateMapSpec(SPEC).shots.length, 2);
@@ -56,7 +60,7 @@ test("saved clips must be real video bytes and land as shot-NN files", () => {
   }
 });
 
-test("the render page escapes the spec and assets are limited to the map folders", () => {
+test("the render page escapes the spec and assets are limited to the map folders", { skip: MAP_DATA_SKIP }, () => {
   const page = renderMapPage(validateMapSpec(SPEC), "tok", []);
   assert.ok(!page.includes("</script><b>"));
   assert.ok(page.includes('src="/map-render.js"'));
@@ -87,7 +91,7 @@ function call(url: string, method: string, body?: Buffer, headers: Record<string
   });
 }
 
-test("the office serves the render page and saves a clip only with its token", async () => {
+test("the office serves the render page and saves a clip only with its token", { skip: MAP_DATA_SKIP }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "maps-server-"));
   try {
     const data = join(dir, "company", "data");

@@ -1,0 +1,37 @@
+# Checks every push and pull request: no secrets, the types hold, and every test passes.
+# Read-only token; third-party actions are pinned to exact commits.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: 24
+      - name: Secret scan
+        run: node scripts/secret-scan.mjs
+      - name: Install (exact versions from the lock file, no install scripts)
+        working-directory: company
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Typecheck
+        working-directory: company
+        run: npx tsc -p tsconfig.json --noEmit
+      - name: Tests
+        working-directory: company
+        run: node --experimental-strip-types --test "test/**/*.test.ts"

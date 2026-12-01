@@ -7,14 +7,15 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statS
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { findSecrets } from "./secret-scan.mjs";
+
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const out = process.env.PORTFOLIO_OUT ?? join(root, "out", "portfolio");
 const include = [
   "company/src", "company/test", "company/public", "company/rules", "company/package.json", "company/tsconfig.json",
   "scripts", "docs/DECISIONS.md", "assets/music/README.md", "assets/sfx/README.md", "assets/fonts/README.md",
-  "daily.cmd", "make-draft.cmd", "make-voice.cmd", "render-maps.cmd", "keep-awake.cmd", "install-app.cmd", "write-script.cmd", "start-live.cmd", "forget-key.cmd",
+  "SECURITY.md", ".github/workflows/ci.yml", "daily.cmd", "make-draft.cmd", "make-voice.cmd", "render-maps.cmd", "keep-awake.cmd", "install-app.cmd", "write-script.cmd", "start-live.cmd", "forget-key.cmd",
 ];
-const SECRET = /(sk-ant-[A-Za-z0-9_-]{10,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY)/;
 const skip = (path) => /(^|\/)(node_modules|data|\.git)(\/|$)/.test(path) || /\.(ttf|jpg|png|npy|geojson|mp4|wav|mp3)$/i.test(path);
 
 if (existsSync(out)) rmSync(out, { recursive: true, force: true });
@@ -33,7 +34,7 @@ const walk = (dir) => readdirSync(dir).flatMap((n) => {
 for (const f of walk(out)) {
   files += 1;
   // the test suite uses one made-up key on purpose (to check that keys are removed from error messages)
-  if (SECRET.test(readFileSync(f, "utf8").replaceAll("sk-ant-api03-abcdefghijkl", ""))) {
+  if (findSecrets(readFileSync(f, "utf8")).length > 0) {
     rmSync(out, { recursive: true, force: true });
     throw new Error(`Possible secret in ${relative(out, f)}: portfolio not built.`);
   }

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { startOfficeServer } from "../src/office-server.ts";
 
@@ -17,6 +18,8 @@ function freePort(): Promise<number> {
     });
   });
 }
+
+const ICON_SKIP = existsSync(fileURLToPath(new URL("../../assets/app/app-icon.png", import.meta.url))) ? false : "the app icon is not in this copy";
 
 test("the office can listen on a fixed loopback port for the desktop app", async () => {
   const dir = mkdtempSync(join(tmpdir(), "app-"));
@@ -49,7 +52,7 @@ test("the app starter restarts its own office, keeps the key safe, and the insta
   assert.match(readFileSync(new URL("../../install-app.cmd", import.meta.url), "utf8"), /scripts\\install-app\.ps1/);
 });
 
-test("the live office is titled AI Agents Company and serves its icon", async () => {
+test("the live office is titled AI Agents Company and serves its icon", { skip: ICON_SKIP }, async () => {
   const { liveOfficePage, officePage } = await import("../src/office-page.ts");
   const live = liveOfficePage(officePage([]));
   assert.match(live, /<title>AI Agents Company<\/title>/);

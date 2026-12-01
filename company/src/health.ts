@@ -6,6 +6,7 @@ import { readScriptLog, validateScriptRequest } from "./script-desk.ts";
 import { readAll } from "./store.ts";
 import { readQueue, dailyPaths } from "./daily.ts";
 import { readMoney } from "./money.ts";
+import { scanJsonLines } from "./jsonl.ts";
 
 // Health: one page that says whether every part of the office is working, the errors it has hit, and the
 // daily backup of its data files. Read only, apart from writing its own error log and backups.
@@ -49,7 +50,7 @@ export function recentErrors(eventLog: string, limit = 20): ErrorRecord[] {
 
 // ---- backups ----
 
-const BACKUP_FILES = ["events.jsonl", "posts.jsonl", "scripts.jsonl", "studio.jsonl", "topics.json", "daily-settings.json", "weather-settings.json", "money.jsonl", "chief.jsonl", "chief-settings.json", "money-settings.json"];
+const BACKUP_FILES = ["events.jsonl", "posts.jsonl", "scripts.jsonl", "studio.jsonl", "topics.json", "daily-settings.json", "weather-settings.json", "money.jsonl", "chief.jsonl", "chief-settings.json", "money-settings.json", "reviews.jsonl", "lessons.jsonl", "analytics.jsonl", "inbox.jsonl", "maps.jsonl", "errors.jsonl", "budget-settings.json", "map-planner-settings.json", "inbox-settings.json", "render-status.json"];
 
 // Copies the data files into data/backups/<day>/ once per day. Old backups are kept; nothing is deleted.
 export function backupData(eventLog: string, day: string): { made: boolean; folder: string } {
@@ -77,6 +78,18 @@ export function lastBackup(eventLog: string): string | null {
 
 // ---- checks ----
 
+// Lists each append-only log that has a line which no longer reads as a record (for example cut short by a
+// power cut), with how many.
+export function intactProblems(data: string): string[] {
+  if (!existsSync(data)) return [];
+  const out: string[] = [];
+  for (const name of readdirSync(data).filter((file) => file.endsWith(".jsonl")).sort()) {
+    const { broken } = scanJsonLines(join(data, name));
+    if (broken > 0) out.push(`${name} ${broken}`);
+  }
+  return out;
+}
+
 function check(name: string, run: () => string): Check {
   try {
     return { name, ok: true, detail: run() };
@@ -103,6 +116,11 @@ export function healthChecks(input: HealthInput): Check[] {
     check("Posting desk", () => `${readDesk(join(data, "posts.jsonl")).length} records`),
     check("Script log", () => `${readScriptLog(join(data, "scripts.jsonl")).length} records`),
     check("Money log", () => `${readMoney(input.eventLog).length} entries`),
+    check("Data files intact", () => {
+      const broken = intactProblems(data);
+      if (broken.length > 0) throw new Error(`broken lines: ${broken.join(", ")} (a backup is in data/backups)`);
+      return "every log line reads";
+    }),
     check("Script requests", () => {
       const dir = join(data, "script-requests");
       if (!existsSync(dir)) return "none";

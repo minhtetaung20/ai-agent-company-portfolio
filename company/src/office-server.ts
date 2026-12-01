@@ -405,6 +405,14 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
     });
   });
 
+  // Slow or half-open connections are dropped instead of holding the office (headers 20 s, whole request
+  // 15 min for the largest draft upload, idle keep-alive 5 s, at most 64 headers).
+  server.headersTimeout = 20_000;
+  server.requestTimeout = 15 * 60_000;
+  server.keepAliveTimeout = 5_000;
+  server.maxHeadersCount = 64;
+  server.maxRequestsPerSocket = 1000;
+
   let port = 0;
   let origin = "";
   await new Promise<void>((resolve, reject) => {
@@ -2049,11 +2057,21 @@ function pendingFor(records: readonly LogRecord[], requestId: string): ApprovalR
   return undefined;
 }
 
+// Sent with every answer: no sniffing, no framing, no sharing with other sites or windows, and no camera,
+// microphone or location for any page the office serves.
+export const HARDENING_HEADERS: Readonly<Record<string, string>> = {
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "cross-origin-opener-policy": "same-origin",
+  "cross-origin-resource-policy": "same-origin",
+  "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()",
+};
+
 function send(response: ServerResponse, result: HttpResult): void {
   const headers: Record<string, string | number> = {
     "content-type": result.contentType ?? "text/html; charset=utf-8",
     "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self'; img-src 'self'; media-src 'self'; font-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
-    "x-content-type-options": "nosniff",
+    ...HARDENING_HEADERS,
     "referrer-policy": "same-origin",
     "cache-control": "no-store",
     "content-length": Buffer.byteLength(result.body),
@@ -2109,7 +2127,7 @@ function sendVideo(request: IncomingMessage, response: ServerResponse, file: str
     "content-type": "video/mp4",
     "accept-ranges": "bytes",
     "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
-    "x-content-type-options": "nosniff",
+    ...HARDENING_HEADERS,
     "cache-control": "no-store",
   };
   const range = /^bytes=(\d*)-(\d*)$/.exec(String(request.headers.range ?? ""));
@@ -2649,6 +2667,9 @@ if (entry !== undefined && import.meta.url === pathToFileURL(entry).href) {
   process.on("uncaughtException", (error) => {
     recordError(resolveLogPath(file), "office process", error);
     process.exit(1);
+  });
+  process.on("unhandledRejection", (error) => {
+    recordError(resolveLogPath(file), "office process (promise)", error);
   });
   void startOfficeServer({ filePath: resolveLogPath(file), port: fixedPort, weatherFetch: platformFetch }).then(
     (running) => {

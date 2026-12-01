@@ -1,4 +1,5 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { readJsonLines } from "./jsonl.ts";
 import { learnFromChecks, lessonsPrompt } from "./lessons.ts";
 import { namesPrompt } from "./names.ts";
 import { dirname, join } from "node:path";
@@ -228,7 +229,7 @@ export type RunResult = { status: "done" | "stopped" | "already-done"; outputFil
 
 export function readScriptLog(logFile: string): ScriptLogRecord[] {
   if (!existsSync(logFile)) return [];
-  return readFileSync(logFile, "utf8").split("\n").filter((line) => line.length > 0).map((line) => JSON.parse(line) as ScriptLogRecord);
+  return readJsonLines<ScriptLogRecord>(logFile);
 }
 
 function write(logFile: string, record: ScriptLogRecord): void {

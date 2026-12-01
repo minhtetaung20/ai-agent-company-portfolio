@@ -4,6 +4,7 @@
 // version is fixed. Nothing here posts anything: posting stays with the owner until the handover
 // (playbook section 13). Append-only log: data/reviews.jsonl.
 
+import { readJsonLines } from "./jsonl.ts";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -58,7 +59,7 @@ export function draftsDir(dataDir: string): string {
 function readRecords(dataDir: string): ReviewRecord[] {
   const file = reviewsFile(dataDir);
   if (!existsSync(file)) return [];
-  return readFileSync(file, "utf8").split("\n").filter((l) => l.trim() !== "").map((l) => JSON.parse(l) as ReviewRecord);
+  return readJsonLines<ReviewRecord>(file);
 }
 
 function append(dataDir: string, record: ReviewRecord): void {

@@ -60,9 +60,9 @@ test("checks report a broken file, missing backup and fresh errors; the page esc
     recordError(log, "GET /z", new Error("<b>boom</b>"), new Date("2026-11-29T03:00:00Z"));
     const checks = healthChecks({ eventLog: log, keyConfigured: false, textMode: "live", weather: null, weatherPlace: false, sceneFile: join(dir, "missing.js"), today: "2026-11-29", now: new Date("2026-11-29T04:00:00Z") });
     const bad = checks.filter((c) => !c.ok).map((c) => c.name);
-    assert.deepEqual(bad, ["Posting desk", "Office scene", "Text-run key", "Daily backup", "Errors in the last 24 hours"]);
+    assert.deepEqual(bad, ["Posting desk", "Data files intact", "Office scene", "Text-run key", "Daily backup", "Errors in the last 24 hours"]);
     const page = renderHealthPage(checks, recentErrors(log));
-    assert.match(page, /5 things need attention/);
+    assert.match(page, /6 things need attention/);
     assert.ok(page.includes("&lt;b&gt;boom&lt;/b&gt;"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
