@@ -117,7 +117,7 @@ function floorData(eventLog: string, floor: Floor, today: string): string {
   }
   if (floor === "finance") {
     const m = moneySummary(eventLog, today);
-    return `Today ${today}. This month: income ¥${m.incomeMonth}, costs ¥${m.costMonth} (Claude API ¥${m.apiCostMonth}), profit ¥${m.profitMonth}.`;
+    return `Today ${today}. This month: income ¥${m.incomeMonth}, costs ¥${m.costMonth} (Claude API ¥${m.apiCostMonth}), plans ¥${m.planCostMonth}, profit ¥${m.profitMonth}.`;
   }
   return `Today ${today}.`;
 }
@@ -186,7 +186,7 @@ export async function runAction(eventLog: string, floor: Floor, action: Record<s
     }
     if (floor === "finance" && type === "summary") {
       const m = moneySummary(eventLog, today);
-      return { ok: true, result: `today ¥${m.incomeToday} in; this month ¥${m.incomeMonth} in, ¥${m.costMonth} costs, profit ¥${m.profitMonth}` };
+      return { ok: true, result: `today ¥${m.incomeToday} in; this month ¥${m.incomeMonth} in, ¥${m.costMonth} costs, ¥${m.planCostMonth} plans, profit ¥${m.profitMonth}` };
     }
     return { ok: false, result: `"${type}" is not something the ${FLOOR_PEOPLE[floor].name} can do` };
   } catch (error) {

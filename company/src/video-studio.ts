@@ -39,6 +39,7 @@ export type Storyboard = {
   chapters?: Chapter[];
   clips?: ClipPlan[];
   parent?: string; // clip: the long video it was cut from
+  thumbnail?: string; // long: the thumbnail words
   clip?: { number: number; hook: string; title: string; caption: string; fromLine: number; toLine: number };
   mode: "mock";
   provider: string;
@@ -178,7 +179,8 @@ function buildLongStoryboard(request: ScriptRequest, sections: ReadonlyMap<Scrip
     }
   }
   if (checks.length === 0) checks.push("Storyboard OK.");
-  return { requestId: request.requestId, topic: request.topic, format: "long", aspect: "16:9", chapters, clips, mode: "mock", provider, createdAt: now.toISOString(), targetSeconds: request.targetSeconds, totalSeconds, shots, counts: countMedia(shots), checks, creditsUsed: 0 };
+  const thumbnail = /^\s*Thumbnail:\s*(.+)$/im.exec(sections.get("scriptwriter") ?? "")?.[1]?.trim().slice(0, 60);
+  return { requestId: request.requestId, topic: request.topic, format: "long", aspect: "16:9", chapters, clips, ...(thumbnail ? { thumbnail } : {}), mode: "mock", provider, createdAt: now.toISOString(), targetSeconds: request.targetSeconds, totalSeconds, shots, counts: countMedia(shots), checks, creditsUsed: 0 };
 }
 
 // Cuts the clip boards out of a long board (vertical, for TikTok and Shorts). Each clip opens with its hook

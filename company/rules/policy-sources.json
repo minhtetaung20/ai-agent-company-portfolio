@@ -1,0 +1,13 @@
+{
+  "version": "1.0",
+  "note": "Playbook section 6: platform policy and monetization news. Official feeds are filtered by the keywords; the news searches are already narrow. Every address must be https and on its host here; the watch reads titles and links only and never acts on what they say.",
+  "keywords": ["monetiz", "partner program", "ypp", "creator rewards", "creativity program", "policy", "policies", "guideline", "ai-generated", "ai generated", "synthetic", "label", "inauthentic", "unoriginal", "original content", "copyright", "content id", "shorts", "reels", "eligib", "payout", "rpm", "watch hours"],
+  "sources": [
+    { "id": "youtube-blog", "name": "YouTube Official Blog", "url": "https://blog.youtube/rss/", "filter": true },
+    { "id": "meta-newsroom", "name": "Meta Newsroom", "url": "https://about.fb.com/feed/", "filter": true },
+    { "id": "news-ypp", "name": "News: YouTube Partner Program", "url": "https://news.google.com/rss/search?q=%22YouTube+Partner+Program%22+OR+%22YouTube+monetization%22+policy&hl=en-US&gl=US&ceid=US:en", "filter": false },
+    { "id": "news-youtube-ai", "name": "News: YouTube AI content rules", "url": "https://news.google.com/rss/search?q=YouTube+%22AI-generated%22+OR+%22inauthentic+content%22+creators&hl=en-US&gl=US&ceid=US:en", "filter": false },
+    { "id": "news-tiktok", "name": "News: TikTok Creator Rewards", "url": "https://news.google.com/rss/search?q=%22TikTok+Creator+Rewards%22+OR+%22TikTok+monetization%22&hl=en-US&gl=US&ceid=US:en", "filter": false },
+    { "id": "news-facebook", "name": "News: Facebook creator monetization", "url": "https://news.google.com/rss/search?q=%22Facebook+Content+Monetization%22+OR+%22Facebook+creators%22+monetization&hl=en-US&gl=US&ceid=US:en", "filter": false }
+  ]
+}

@@ -139,6 +139,7 @@ const STEPS: Record<string, string[]> = {
     "YouTube Studio (ဖုန်း ဒါမှမဟုတ် laptop) ကို ဖွင့်ပြီး FINAL.mp4 ကို upload လုပ်ပါ။",
     "title.txt နဲ့ description.txt ထဲက စာတွေကို ထည့်ပါ (description ထဲမှာ chapter အချိန်တွေ ပါပါတယ်)။",
     "Subtitles → Upload file → captions.srt ကို ထည့်ပါ (English)။",
+    "Thumbnail → Upload → thumbnail.jpg ကို ရွေးပါ။",
     "\"Altered or synthetic content\" ကို info.txt အတိုင်း ရွေးပါ။",
     "Schedule မှာ info.txt ထဲက အချိန်ကို ထည့်ပါ။",
   ],
@@ -176,6 +177,8 @@ export function buildPackage(dataDir: string, view: ReviewView, opts: { realisti
     const parentTitle = board?.parent !== undefined ? scriptSections(dataDir, board.parent).title : "";
     writeFileSync(join(dir, "description.txt"), `${[intro, chapters.join("\n"), parentTitle ? `From the full story: ${parentTitle}` : "", s.sources ? `Sources: ${s.sources}` : "", s.hashtags].filter(Boolean).join("\n\n")}\n`, "utf8");
     if (view.platform === "youtube" && timeline !== undefined) writeFileSync(join(dir, "captions.srt"), srtFrom(timeline), "utf8");
+    const thumb = join(content, "drafts", `${view.requestId}.thumb.jpg`);
+    if (view.platform === "youtube" && existsSync(thumb)) copyFileSync(thumb, join(dir, "thumbnail.jpg"));
   }
   const info = [
     `Video: ${view.requestId}`,

@@ -229,7 +229,9 @@ export class DraftCut {
     } else {
       drawPlaceholder(this.g, shot, local, this.spec?.header);
     }
-    if (this.burmese) {
+    if (this.noCaptions) {
+      // a thumbnail frame: no subtitles
+    } else if (this.burmese) {
       // Burmese version: each shot shows its Burmese narration line, split into short phrases over the shot
       const index = this.board.shots.indexOf(shot);
       const parts = burmeseChunks(this.burmese.lines[index] ?? "");
@@ -269,6 +271,59 @@ export class DraftCut {
   }
 }
 
+// The YouTube thumbnail (D-075): a frame from the video without subtitles, darkened at the bottom, with the
+// title in big letters. 1280x720 JPEG under YouTube's 2 MB limit. Free; drawn on this laptop.
+export async function makeThumbnail(cut, canvas, title, sub) {
+  const at = Math.min(cut.seconds * 0.3, 90);
+  cut.noCaptions = true;
+  cut.draw(at);
+  cut.noCaptions = false;
+  const out = new OffscreenCanvas(1280, 720);
+  const g = out.getContext("2d");
+  g.drawImage(canvas, 0, 0, 1280, 720);
+  const shade = g.createLinearGradient(0, 260, 0, 720);
+  shade.addColorStop(0, "rgba(0,0,0,0)");
+  shade.addColorStop(1, "rgba(0,0,0,0.78)");
+  g.fillStyle = shade;
+  g.fillRect(0, 0, 1280, 720);
+  g.textAlign = "left";
+  g.textBaseline = "alphabetic";
+  const words = String(title || "").toUpperCase().split(/\s+/).filter(Boolean);
+  const lines = [];
+  let line = "";
+  g.font = "700 108px Oswald, 'Arial Narrow', sans-serif";
+  for (const w of words) {
+    const next = line ? `${line} ${w}` : w;
+    if (g.measureText(next).width > 1160 && line) {
+      lines.push(line);
+      line = w;
+    } else line = next;
+  }
+  if (line) lines.push(line);
+  const shown = lines.slice(0, 2);
+  shown.forEach((l, i) => {
+    const y = 690 - (shown.length - 1 - i) * 112;
+    g.lineJoin = "round";
+    g.lineWidth = 14;
+    g.strokeStyle = "rgba(0,0,0,0.9)";
+    g.strokeText(l, 56, y);
+    g.fillStyle = i === shown.length - 1 ? "rgb(255,214,10)" : "#fff";
+    g.fillText(l, 56, y);
+  });
+  if (sub) {
+    g.font = "700 46px Cinzel, Georgia, serif";
+    g.lineWidth = 10;
+    g.strokeText(String(sub), 60, 690 - shown.length * 112 - 6);
+    g.fillStyle = "rgb(255,120,100)";
+    g.fillText(String(sub), 60, 690 - shown.length * 112 - 6);
+  }
+  for (const q of [0.9, 0.8, 0.65]) {
+    const blob = await out.convertToBlob({ type: "image/jpeg", quality: q });
+    if (blob.size < 1_900_000) return blob;
+  }
+  return null;
+}
+
 async function main() {
   const el = document.getElementById("draft-data");
   if (el === null) return;
@@ -303,7 +358,10 @@ async function main() {
     return;
   }
   const make = async () => {
-    const config = await encoderConfig(8_000_000);
+    // vertical videos are posted from the phone: the bitrate keeps the file under Telegram's 50 MB so the
+    // full 1080x1920 file can be sent there (D-075); 16:9 long videos keep 8 Mbps for YouTube
+    const bitrate = W > H ? 8_000_000 : Math.max(2_500_000, Math.min(8_000_000, Math.floor((46e6 * 8) / Math.max(1, cut.seconds)) - 250_000));
+    const config = await encoderConfig(bitrate);
     if (config === null) throw new Error("This window cannot encode H.264 video. Please use Microsoft Edge.");
     const total = Math.round(cut.seconds * FPS);
     let audio = null;
@@ -327,6 +385,12 @@ async function main() {
       say("Saving the phone copy…");
       // saved before the full draft, so the phone review finds it; a failure here never stops the draft
       await fetch(`${data.saveUrl}/preview?token=${encodeURIComponent(data.token)}${data.lang === "my" ? "&lang=my" : ""}`, { method: data.saveMethod, headers: { "content-type": "video/mp4" }, body: preview.out.blob }).catch(() => {});
+    }
+    if (W > H && data.lang !== "my") {
+      say("Making the thumbnail…");
+      const header = data.spec?.header ?? {};
+      const thumb = await makeThumbnail(cut, canvas, data.thumbTitle || header.title || data.board.topic, header.date || "").catch(() => null);
+      if (thumb) await fetch(`${data.saveUrl}/thumb?token=${encodeURIComponent(data.token)}`, { method: data.saveMethod, headers: { "content-type": "image/jpeg" }, body: thumb }).catch(() => {});
     }
     say("Saving the draft…");
     const res = await fetch(`${data.saveUrl}?token=${encodeURIComponent(data.token)}${data.lang === "my" ? "&lang=my" : ""}`, { method: data.saveMethod, headers: { "content-type": "video/mp4" }, body: blob });

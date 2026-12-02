@@ -22,13 +22,15 @@ import { recordError } from "./health.ts";
 import { readJsonLines } from "./jsonl.ts";
 import { LESSON_AREAS } from "./lessons.ts";
 import { quietNow, readNotifySettings, validToken, type NotifyFetch } from "./notify.ts";
-import { decide, ReviewError, reviewViews, undoDecision, type ReviewView } from "./review.ts";
+import { decide, msToJst, ReviewError, reviewViews, undoDecision, type ReviewView } from "./review.ts";
+import { confirmRenewal, nextRenewal, stopSubscription, subscriptions } from "./subscriptions.ts";
 
 type Card = { type: "card"; key: string; reviewId: string; messageId: number; withVideo: boolean; time: string };
 type Pending = { type: "pending"; key: string; area: string; promptId: number; time: string };
 type Done = { type: "done"; key: string; decision: "approved" | "rejected" | "undone"; time: string };
 type Offset = { type: "offset"; next: number; time: string };
-type Row = Card | Pending | Done | Offset;
+type PlanCard = { type: "plancard"; key: string; sub: string; renewal: string; messageId: number; time: string };
+type Row = Card | Pending | Done | Offset | PlanCard;
 
 export const TELEGRAM_VIDEO_LIMIT = 49 * 1024 * 1024;
 
@@ -153,6 +155,34 @@ export async function sendCards(eventLog: string, bot: Bot, now = new Date()): P
   return sent;
 }
 
+// A day before a plan renews (D-075), the phone asks whether it is still the same, so the money page stays
+// exact without the owner having to remember to tell the office.
+export async function sendRenewalCards(eventLog: string, bot: Bot, now = new Date()): Promise<number> {
+  const dataDir = dirname(eventLog);
+  const settings = readNotifySettings(dataDir);
+  if (settings === null || quietNow(now)) return 0;
+  const today = msToJst(now.getTime()).slice(0, 10);
+  const tomorrow = new Date(Date.parse(`${today}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
+  const asked = new Set(rows(dataDir).filter((r): r is PlanCard => r.type === "plancard").map((r) => `${r.sub}|${r.renewal}`));
+  let sent = 0;
+  for (const sub of subscriptions(eventLog)) {
+    const next = nextRenewal(sub, today);
+    if (next !== tomorrow || asked.has(`${sub.id}|${next}`)) continue;
+    const key = randomBytes(6).toString("base64url").slice(0, 8);
+    const price = `${sub.currency === "JPY" ? "¥" : "$"}${sub.amount.toLocaleString("en-US")}`;
+    const reply = await bot("sendMessage", {
+      chat_id: settings.chatId,
+      text: `🔔 ${sub.provider} ${sub.plan} (${price}) — မနက်ဖြန် (${next}) သက်တမ်းတိုးပါမယ်။ Plan အတူတူပဲလား?`,
+      reply_markup: { inline_keyboard: [[{ text: "✅ အတူတူပဲ", callback_data: `p:${key}:same` }, { text: "✏️ ပြောင်းပြီ", callback_data: `p:${key}:chg` }, { text: "❌ ရပ်လိုက်ပြီ", callback_data: `p:${key}:stop` }]] },
+    });
+    const messageId = Number((reply.result as { message_id?: unknown } | null)?.message_id);
+    if (!reply.ok || !Number.isInteger(messageId)) break;
+    write(dataDir, { type: "plancard", key, sub: sub.id, renewal: next, messageId, time: now.toISOString() });
+    sent += 1;
+  }
+  return sent;
+}
+
 type Update = {
   update_id?: unknown;
   callback_query?: { id?: unknown; from?: { id?: unknown }; data?: unknown; message?: { chat?: { id?: unknown }; message_id?: unknown } };
@@ -181,6 +211,23 @@ function packageText(view: ReviewView, dataDir: string): string {
   return parts.join("\n").slice(0, 4000);
 }
 
+// The full-quality file to post from the phone, sent as a document so Telegram keeps it as it is (D-075).
+// Bots can send at most 50 MB; a larger file (a 16:9 long video) is posted from the laptop.
+export async function sendPostFile(dataDir: string, bot: Bot, chatId: string, view: ReviewView): Promise<"sent" | "too-large" | "missing"> {
+  const file = join(dataDir, "..", "..", "content", "battle-atlas", "packages", view.id, "FINAL.mp4");
+  if (!existsSync(file)) return "missing";
+  if (statSync(file).size > TELEGRAM_VIDEO_LIMIT) {
+    await bot("sendMessage", { chat_id: chatId, text: `💻 ဒီ video (${Math.round(statSync(file).size / 1e6)} MB) က Telegram ကနေ ပို့လို့ရတာထက် ကြီးလို့ laptop ကနေ တင်ပါ:\ncontent/battle-atlas/packages/${view.id}/FINAL.mp4` });
+    return "too-large";
+  }
+  const form = new FormData();
+  form.set("chat_id", chatId);
+  form.set("caption", `📤 ${view.requestId} (${PLATFORM_NAME[view.platform] ?? view.platform}) — post တင်ရန် ဖိုင် (1080p)`);
+  form.set("document", new Blob([readFileSync(file)], { type: "video/mp4" }), `${view.requestId}-${view.platform}.mp4`);
+  const reply = await bot("sendDocument", form, AbortSignal.timeout(10 * 60_000));
+  return reply.ok ? "sent" : "missing";
+}
+
 // Handles one batch of updates. Returns the number of decisions made.
 export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[], now = new Date()): Promise<number> {
   const dataDir = dirname(eventLog);
@@ -198,6 +245,33 @@ export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[
     if (q !== undefined) {
       if (String(q.from?.id) !== owner || String(q.message?.chat?.id) !== owner) continue; // not the owner: ignore
       const answer = (text: string) => bot("answerCallbackQuery", { callback_query_id: String(q.id ?? ""), text: text.slice(0, 190) });
+      const planMatch = /^p:([A-Za-z0-9_-]{8}):(same|chg|stop)$/.exec(String(q.data ?? ""));
+      if (planMatch !== null) {
+        const card = all.filter((r): r is PlanCard => r.type === "plancard").find((r) => r.key === planMatch[1]);
+        if (card === undefined) {
+          await answer("ဒီခလုတ် မသုံးနိုင်တော့ပါ။");
+          continue;
+        }
+        const done = (label: string) => bot("editMessageReplyMarkup", { chat_id: owner, message_id: card.messageId, reply_markup: { inline_keyboard: [[{ text: label, callback_data: "x" }]] } });
+        try {
+          if (planMatch[2] === "same") {
+            confirmRenewal(eventLog, card.sub, card.renewal, now);
+            await answer("✅ မှတ်ပြီးပါပြီ");
+            await done("✅ အတူတူပဲ");
+          } else if (planMatch[2] === "stop") {
+            stopSubscription(eventLog, { id: card.sub, date: card.renewal });
+            await answer("❌ ရပ်တယ်လို့ မှတ်ပြီးပါပြီ");
+            await done("❌ ရပ်လိုက်ပြီ");
+          } else {
+            await answer("Laptop ရဲ့ Money page မှာ ပြင်ပေးပါ");
+            await done("✏️ ပြောင်းပြီ");
+            await bot("sendMessage", { chat_id: owner, text: "✏️ Office app → Money → \"Plan changed\" မှာ plan အသစ်နဲ့ စျေးကို ထည့်ပေးပါ။ ဒါမှမဟုတ် ပြေစာ screenshot ကို Claude ကို ပို့ပေးပါ။" });
+          }
+        } catch (error) {
+          await answer(error instanceof Error ? error.message.slice(0, 190) : "မမှတ်နိုင်ပါ");
+        }
+        continue;
+      }
       const match = /^(a|r|ra|u):([A-Za-z0-9_-]{8})(?::([a-z]{1,12}))?$/.exec(String(q.data ?? ""));
       const card = match ? cards.get(match[2]!) : undefined;
       if (match === null || card === undefined) {
@@ -242,6 +316,7 @@ export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[
         await answer("✅ Approve လုပ်ပြီးပါပြီ");
         await bot("editMessageReplyMarkup", { chat_id: owner, message_id: card.messageId, reply_markup: decidedButtons(card.key, "approved") });
         await bot("sendMessage", { chat_id: owner, text: packageText(view, dataDir) });
+        await sendPostFile(dataDir, bot, owner, view);
       } else if (match[1] === "r") {
         await answer("ဘယ်အပိုင်း မှားလဲ ရွေးပါ");
         const keys = LESSON_AREAS.map((area) => ({ text: AREA_LABEL[area] ?? area, callback_data: `ra:${card.key}:${area}` }));
@@ -304,6 +379,7 @@ export function phoneReviewLoop(eventLog: string, token: string | undefined, fet
   const controller = new AbortController();
   const cardTimer = setInterval(() => {
     void sendCards(eventLog, bot, now()).catch((error: unknown) => recordError(eventLog, "phone review", error, now()));
+    void sendRenewalCards(eventLog, bot, now()).catch((error: unknown) => recordError(eventLog, "plan renewal", error, now()));
   }, 60_000);
   cardTimer.unref();
   const poll = async (): Promise<void> => {

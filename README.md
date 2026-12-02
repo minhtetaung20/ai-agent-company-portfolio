@@ -26,6 +26,8 @@ deleted without the owner's approval, and every paid step stays inside a monthly
 | **Learn** | 24 h after posting, the numbers are analysed shot by shot (retention drops tied to what was on screen), and weak points feed the next videos. |
 | **Engage** | A comment inbox sorts comments and drafts polite replies in the commenter's language; spam, insults and sensitive topics go to the owner. |
 | **Long-video first** | One weekly 16:9 documentary (chapters, sources, narrative-arc checks) is planned, voiced and drawn; a clip-editor agent cuts 5–7 vertical 65–90 s clips from it that reuse its audio, and a release plan schedules YouTube, Shorts, TikTok and the Burmese Facebook version in order. A similarity checker flags titles or openings too close to earlier videos. |
+| **Money & plans** | Subscription history (start, change, stop) turned into exact per-charge costs, set against platform income month by month; the phone asks a day before each renewal whether the plan changed. |
+| **Policy watch** | Daily RSS read of official platform blogs and narrow news searches; new rule and monetization headlines go to the owner's phone. |
 | **Phone review** | Each video reaches the owner's phone as a small preview (encoded in the same WebCodecs pass) with Approve/Reject buttons; only the owner's own chat is obeyed, and an approval sends the caption and posting steps back. |
 | **Notify** | One-way phone notices (Telegram) when a video waits for review, a review is late, numbers are due, errors appear or the budget runs low; deduplicated, rate-limited, held during quiet hours, token kept in Windows Credential Manager. |
 
@@ -60,7 +62,7 @@ coffee breaks, the city follows Japan's time, season and live weather, and each 
 - **Frame-exact video in the browser**: frames are drawn at exact timestamps and encoded with WebCodecs, so a slow laptop takes longer but never drops frames; audio is mixed and loudness-normalised in JavaScript.
 - **Playbook as code**: platform rules (length, captions, AI labels, safe areas, loudness) live in a versioned rules file and block releases that break them.
 - **Decision log**: every behaviour change is recorded with its reason and consequence (`docs/DECISIONS.md`, 60+ entries).
-- **Tests**: 402 automated tests (`node --test`) covering money limits, security checks, pipelines and pages.
+- **Tests**: 407 automated tests (`node --test`) covering money limits, security checks, pipelines and pages.
 
 ## Repository layout
 

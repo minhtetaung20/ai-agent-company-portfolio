@@ -23,7 +23,7 @@ import { recentErrors, recordError } from "./health.ts";
 import { readJsonLines } from "./jsonl.ts";
 import { jstToMs, msToJst, reviewViews } from "./review.ts";
 
-export const NOTICE_KINDS = ["review_ready", "review_reminder", "review_overdue", "analytics_due", "errors", "budget", "daily_done", "daily_failed", "test"] as const;
+export const NOTICE_KINDS = ["review_ready", "review_reminder", "review_overdue", "analytics_due", "errors", "budget", "daily_done", "daily_failed", "policy", "test"] as const;
 export type NoticeKind = (typeof NOTICE_KINDS)[number];
 
 type Queued = { type: "queued"; id: string; kind: NoticeKind; key: string; text: string; time: string };

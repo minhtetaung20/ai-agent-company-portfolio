@@ -112,6 +112,10 @@ try {
     if ("$_" -notmatch "ExperimentalWarning|trace-warnings") { Write-Host $_ }
   }
   if ($LASTEXITCODE -ne 0) { $failed = $true }
+  # Policy watch (D-075): new rule and monetization headlines to the phone. A failure here does not fail the run.
+  & node --experimental-strip-types (Join-Path $repo "company\src\policy-watch.ts") check 2>&1 | ForEach-Object {
+    if ("$_" -notmatch "ExperimentalWarning|trace-warnings") { Write-Host $_ }
+  }
   & node --experimental-strip-types (Join-Path $repo "company\src\report.ts") weekly-if-sunday 2>&1 | ForEach-Object {
     if ("$_" -notmatch "ExperimentalWarning|trace-warnings") { Write-Host $_ }
   }

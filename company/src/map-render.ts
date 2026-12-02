@@ -195,7 +195,7 @@ button{font:600 16px system-ui;padding:10px 16px;border-radius:10px;border:0;bac
 
 // ---- draft cut: the whole video put together (maps drawn, other shots as placeholders, subtitles) ----
 
-export type DraftBoard = { requestId: string; topic: string; totalSeconds: number; aspect?: "9:16" | "16:9"; format?: string; parent?: string; shots: { number: number; start: number; end: number; media: string; type: string; onScreen: string; prompt: string; narration: string }[] };
+export type DraftBoard = { requestId: string; topic: string; totalSeconds: number; aspect?: "9:16" | "16:9"; format?: string; parent?: string; thumbnail?: string; shots: { number: number; start: number; end: number; media: string; type: string; onScreen: string; prompt: string; narration: string }[] };
 
 export function draftInfo(paths: MapPaths, id: string, lang = "en"): { file: string; bytes: number; savedAt: string } | undefined {
   if (!SPEC_ID.test(id)) return undefined;
@@ -229,6 +229,19 @@ export function savePreview(paths: MapPaths, id: string, bytes: Buffer, lang = "
   return { file: name, bytes: bytes.length };
 }
 
+// The YouTube thumbnail of a long video (D-075): drafts/<id>.thumb.jpg, a JPEG under 2 MB.
+export const THUMB_BODY_LIMIT = 2 * 1024 * 1024;
+export function saveThumbnail(paths: MapPaths, id: string, bytes: Buffer): { file: string; bytes: number } {
+  if (!SPEC_ID.test(id)) throw new MapSpecError("Bad id.");
+  if (!(bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff)) throw new MapSpecError("That is not a JPEG picture.");
+  mkdirSync(paths.drafts, { recursive: true });
+  const name = `${id}.thumb.jpg`;
+  const temp = join(paths.drafts, `.${name}.part`);
+  writeFileSync(temp, bytes);
+  renameSync(temp, join(paths.drafts, name));
+  return { file: name, bytes: bytes.length };
+}
+
 export type DraftVoice = { provider: string; totalSeconds: number; chunks: { file: string }[]; checks: string[] };
 
 export type DraftBurmese = { title: string; lines: string[] };
@@ -238,7 +251,7 @@ export type DraftAudio = { music?: { id: string }; sfx: { id: string; start: num
 export function renderDraftPage(board: DraftBoard, spec: MapSpec | undefined, token: string, saved: ReturnType<typeof draftInfo>, timeline?: DraftVoice, lang = "en", burmese?: DraftBurmese, audio?: DraftAudio): string {
   const my = lang === "my";
   const wide = board.aspect === "16:9";
-  const data = { aspect: wide ? "16:9" : "9:16", board, spec: spec ?? null, timeline: timeline ?? null, music: audio?.music ?? null, sfx: audio?.sfx ?? [], voiceUrl: `/voice/${board.requestId}`, token, saveUrl: `/draft/${board.requestId}`, saveMethod: "POST", lang: my ? "my" : "en", hasBurmese: (burmese?.lines.length ?? 0) > 0, burmeseTitle: my ? burmese?.title ?? "" : "", burmeseLines: my ? burmese?.lines ?? [] : [] };
+  const data = { aspect: wide ? "16:9" : "9:16", thumbTitle: board.thumbnail ?? "", board, spec: spec ?? null, timeline: timeline ?? null, music: audio?.music ?? null, sfx: audio?.sfx ?? [], voiceUrl: `/voice/${board.requestId}`, token, saveUrl: `/draft/${board.requestId}`, saveMethod: "POST", lang: my ? "my" : "en", hasBurmese: (burmese?.lines.length ?? 0) > 0, burmeseTitle: my ? burmese?.title ?? "" : "", burmeseLines: my ? burmese?.lines ?? [] : [] };
   const length = timeline?.totalSeconds ?? board.totalSeconds;
   const maps = board.shots.filter((s) => s.media === "map").length;
   const drawn = spec === undefined ? 0 : board.shots.filter((s) => s.media === "map" && spec.shots.some((m) => m.number === s.number)).length;
