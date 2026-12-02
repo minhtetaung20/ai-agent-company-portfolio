@@ -1,0 +1,149 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+import { handleUpdates, makeBot, savedOffset, sendCards, type Bot } from "../src/phone-review.ts";
+import { reviewViews } from "../src/review.ts";
+
+const OWNER = "5550001";
+const NOON = new Date("2026-12-03T03:00:00Z"); // 12:00 Japan time
+const TOKEN = ["123456789", "AA" + "y".repeat(33)].join(":");
+
+function setup(): { dir: string; data: string; log: string; drafts: string } {
+  const dir = mkdtempSync(join(tmpdir(), "phone-review-"));
+  const data = join(dir, "company", "data");
+  const drafts = join(dir, "content", "battle-atlas", "drafts");
+  mkdirSync(data, { recursive: true });
+  mkdirSync(drafts, { recursive: true });
+  const log = join(data, "events.jsonl");
+  writeFileSync(log, "");
+  writeFileSync(join(data, "notify-settings.json"), JSON.stringify({ enabled: true, chatId: OWNER }));
+  const row = { type: "package", id: "ba-x-tiktok-1", requestId: "ba-x", platform: "tiktok", publishAt: "2026-12-05T09:00", video: "ba-x.mp4", caption: "Caption text #history", checks: [], createdAt: "2026-12-03T02:00:00Z" };
+  writeFileSync(join(data, "reviews.jsonl"), `${JSON.stringify(row)}\n`);
+  writeFileSync(join(drafts, "ba-x.mp4"), Buffer.from("....ftypisom-full"));
+  return { dir, data, log, drafts };
+}
+
+type Call = { method: string; payload: Record<string, unknown> | FormData };
+function fakeBot(): { calls: Call[]; bot: Bot } {
+  const calls: Call[] = [];
+  let id = 100;
+  return {
+    calls,
+    bot: async (method, payload) => {
+      calls.push({ method, payload });
+      id += 1;
+      return { ok: true, status: 200, result: { message_id: id } };
+    },
+  };
+}
+
+function keyOf(data: string): string {
+  const card = readFileSync(join(data, "phone-review.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { type: string; key: string }).find((r) => r.type === "card");
+  return card!.key;
+}
+
+const press = (n: number, data: string, from = OWNER) => ({ update_id: n, callback_query: { id: `q${n}`, from: { id: Number(from) }, data, message: { chat: { id: Number(from) }, message_id: 101 } } });
+
+test("a waiting review goes to the phone as a small video with Approve and Reject", async () => {
+  const { dir, data, log, drafts } = setup();
+  try {
+    writeFileSync(join(drafts, "ba-x.preview.mp4"), Buffer.from("....ftypisom-small"));
+    const tg = fakeBot();
+    assert.equal(await sendCards(log, tg.bot, NOON), 1);
+    assert.equal(tg.calls[0]!.method, "sendVideo");
+    const form = tg.calls[0]!.payload as FormData;
+    assert.equal(form.get("chat_id"), OWNER);
+    assert.match(String(form.get("caption")), /ba-x \(TikTok\)/);
+    const markup = JSON.parse(String(form.get("reply_markup"))) as { inline_keyboard: { callback_data: string }[][] };
+    assert.deepEqual(markup.inline_keyboard[0]!.map((b) => b.callback_data[0]), ["a", "r"]);
+    assert.doesNotMatch(JSON.stringify(markup), /ba-x/, "buttons carry a random key, not the id");
+    assert.equal(await sendCards(log, tg.bot, NOON), 0, "only once");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("without a phone copy the card waits 10 minutes, then goes as text", async () => {
+  const { dir, log } = setup();
+  try {
+    const tg = fakeBot();
+    assert.equal(await sendCards(log, tg.bot, new Date("2026-12-03T02:05:00Z")), 0);
+    assert.equal(await sendCards(log, tg.bot, NOON), 1);
+    assert.equal(tg.calls[0]!.method, "sendMessage");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Approve from the owner decides, builds the package and sends the caption to the phone", async () => {
+  const { dir, data, log } = setup();
+  try {
+    const tg = fakeBot();
+    await sendCards(log, tg.bot, NOON);
+    const key = keyOf(data);
+    assert.equal(await handleUpdates(log, tg.bot, [press(7, `a:${key}`)], NOON), 1);
+    assert.equal(reviewViews(data, NOON)[0]!.status, "approved");
+    assert.ok(existsSync(join(dir, "content", "battle-atlas", "packages", "ba-x-tiktok-1", "caption.txt")));
+    const texts = tg.calls.filter((c) => c.method === "sendMessage").map((c) => String((c.payload as Record<string, unknown>).text));
+    assert.ok(texts.some((t) => t.includes("Caption text #history")));
+    assert.equal(savedOffset(data), 8);
+    assert.equal(await handleUpdates(log, tg.bot, [press(8, `a:${key}`)], NOON), 0, "a second press does nothing");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("presses and messages from anyone else are ignored", async () => {
+  const { dir, data, log } = setup();
+  try {
+    const tg = fakeBot();
+    await sendCards(log, tg.bot, NOON);
+    const key = keyOf(data);
+    const before = tg.calls.length;
+    const stranger = { update_id: 3, callback_query: { id: "q", from: { id: 999 }, data: `a:${key}`, message: { chat: { id: Number(OWNER) }, message_id: 101 } } };
+    const groupChat = { update_id: 4, callback_query: { id: "q", from: { id: Number(OWNER) }, data: `a:${key}`, message: { chat: { id: -100 }, message_id: 101 } } };
+    assert.equal(await handleUpdates(log, tg.bot, [stranger, groupChat, press(5, "a:unknown1"), press(6, "a:../../x")], NOON), 0);
+    assert.equal(reviewViews(data, NOON)[0]!.status, "waiting");
+    assert.equal(tg.calls.slice(before).filter((c) => c.method !== "answerCallbackQuery").length, 0, "no messages to strangers");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Reject asks the part, then the reason as a reply, and becomes a lesson", async () => {
+  const { dir, data, log } = setup();
+  try {
+    const tg = fakeBot();
+    await sendCards(log, tg.bot, NOON);
+    const key = keyOf(data);
+    await handleUpdates(log, tg.bot, [press(1, `r:${key}`)], NOON);
+    await handleUpdates(log, tg.bot, [press(2, `ra:${key}:voice`)], NOON);
+    const prompt = readFileSync(join(data, "phone-review.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { type: string; promptId?: number }).find((r) => r.type === "pending")!;
+    const unrelated = { update_id: 3, message: { from: { id: Number(OWNER) }, chat: { id: Number(OWNER), type: "private" }, text: "hello" } };
+    assert.equal(await handleUpdates(log, tg.bot, [unrelated], NOON), 0, "an ordinary message is not a reason");
+    const reply = { update_id: 4, message: { from: { id: Number(OWNER) }, chat: { id: Number(OWNER), type: "private" }, text: "The voice sounds robotic", reply_to_message: { message_id: prompt.promptId } } };
+    assert.equal(await handleUpdates(log, tg.bot, [reply], NOON), 1);
+    const view = reviewViews(data, NOON)[0]!;
+    assert.equal(view.status, "rejected");
+    assert.deepEqual(view.decision?.areas, ["voice"]);
+    assert.match(readFileSync(join(data, "lessons.jsonl"), "utf8"), /robotic/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the bot call keeps the token in the address only and survives network errors", async () => {
+  const seen: string[] = [];
+  const bot = makeBot(TOKEN, async (url, init) => {
+    seen.push(url);
+    if (String(init.body).includes("boom")) throw new Error(`failed ${url}`);
+    return { ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 5 } }) };
+  });
+  assert.deepEqual(await bot("sendMessage", { text: "hi" }), { ok: true, status: 200, result: { message_id: 5 } });
+  assert.deepEqual(await bot("sendMessage", { text: "boom" }), { ok: false, status: 0, result: null });
+  await assert.rejects(bot("send/../x", {}));
+  assert.equal(seen[0], `https://api.telegram.org/bot${TOKEN}/sendMessage`);
+});

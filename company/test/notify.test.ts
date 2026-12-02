@@ -34,7 +34,7 @@ function fakeTelegram(status = 200): { calls: Call[]; fetch: NotifyFetch } {
   return {
     calls,
     fetch: async (url, init) => {
-      calls.push({ url, body: JSON.parse(init.body) as Call["body"] });
+      calls.push({ url, body: JSON.parse(String(init.body)) as Call["body"] });
       return { ok: status === 200, status };
     },
   };

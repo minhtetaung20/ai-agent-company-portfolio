@@ -1,13 +1,13 @@
 # The automatic night run (D-071). Registers one Windows Task Scheduler task for this Windows user:
-#   "AI Agents Company - night run": from 2026-12-05, every day from 15:00 it checks every 30 minutes until
+#   "AI Agents Company - night run": from 2026-12-05, every day from 08:00 it checks every 30 minutes until
 #   midnight, and when you sign in to Windows, and runs scripts\daily.ps1 -Unattended in a hidden window.
 #   The first check that finds the laptop on and online (phone hotspot) does the day's run; the others do
 #   nothing (once a day). So no fixed home time is needed.
 #   - Does not wake a sleeping laptop (checks every 30 minutes would drain the battery while you are out).
 #   - Runs only when you are signed in to Windows (the draft video needs your screen session); never as admin.
 #   - Runs at most once a day, on battery too, and is stopped if it takes longer than 2 hours.
-# -Remove turns it off. -At "17:00" changes when the checks begin.
-param([switch]$Remove, [string]$At = "15:00", [string]$From = "2026-12-05")
+# -Remove turns it off. -At "10:00" changes when the checks begin.
+param([switch]$Remove, [string]$At = "08:00", [string]$From = "2026-12-05")
 
 $ErrorActionPreference = "Stop"
 $name = "AI Agents Company - night run"

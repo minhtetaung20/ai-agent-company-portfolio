@@ -33,8 +33,8 @@ type NotifyRecord = Queued | Sent | Failed;
 
 export type NotifySettings = { enabled: boolean; chatId: string };
 
-export type NotifyResponse = { ok: boolean; status: number };
-export type NotifyFetch = (url: string, init: { method: "POST"; headers: Record<string, string>; body: string }) => Promise<NotifyResponse>;
+export type NotifyResponse = { ok: boolean; status: number; json?: () => Promise<unknown> };
+export type NotifyFetch = (url: string, init: { method: "POST"; headers?: Record<string, string>; body: string | FormData; signal?: AbortSignal }) => Promise<NotifyResponse>;
 
 export const MAX_PER_HOUR = 10;
 export const MAX_TRIES = 3;
@@ -90,7 +90,8 @@ function when(jst: string): string {
 }
 
 // Looks at the office and queues every notice that is due. Returns how many were added.
-export function collectNotices(eventLog: string, now = new Date()): number {
+// options.cards: the phone review (D-072) sends each new review as a video card itself, so no text notice.
+export function collectNotices(eventLog: string, now = new Date(), options: { cards?: boolean } = {}): number {
   const dataDir = dirname(eventLog);
   let added = 0;
   const add = (kind: NoticeKind, key: string, text: string): void => {
@@ -106,7 +107,7 @@ export function collectNotices(eventLog: string, now = new Date()): number {
       add("review_overdue", `overdue:${v.id}`, `⚠️ Review နောက်ကျနေပြီ\n${where}\nတင်ရမယ့်အချိန်: ${when(v.publishAt)}\nOffice app → Review မှာ Approve ဒါမှမဟုတ် Reject နှိပ်ပေးပါ။`);
       continue;
     }
-    add("review_ready", `review:${v.id}`, `📋 Video တစ်ခု Review ရောက်ပြီ\n${where}\nတင်ရမယ့်အချိန်: ${when(v.publishAt)}\nစစ်ရမယ့်နောက်ဆုံးအချိန်: ${when(v.dueAt)}\nOffice app → Review`);
+    if (options.cards !== true) add("review_ready", `review:${v.id}`, `📋 Video တစ်ခု Review ရောက်ပြီ\n${where}\nတင်ရမယ့်အချိန်: ${when(v.publishAt)}\nစစ်ရမယ့်နောက်ဆုံးအချိန်: ${when(v.dueAt)}\nOffice app → Review`);
     const remindAt = `${v.dueAt.slice(0, 10)}T20:00`;
     if (nowJst >= remindAt) {
       add("review_reminder", `remind:${v.id}`, `⏰ သတိပေးချက်: ${where} ကို ဒီည ${v.dueAt.slice(11)} မတိုင်ခင် Review လုပ်ပေးပါ။`);
@@ -210,7 +211,8 @@ export function notifyWatcher(eventLog: string, token: string | undefined, fetch
     if (busy) return;
     busy = true;
     try {
-      collectNotices(eventLog, now());
+      // the office also runs the phone review (D-072), which sends each new review as a video card
+      collectNotices(eventLog, now(), { cards: true });
       await sendPending(eventLog, token, fetchImpl, now());
     } catch (error) {
       recordError(eventLog, "phone notices", error, now());
@@ -242,8 +244,8 @@ if (entry !== undefined && import.meta.url === pathToFileURL(entry).href) {
   const token = process.env.CAPY_NOTIFY_TOKEN;
   const post = globalThis["fetch"] as typeof fetch;
   const platform: NotifyFetch = async (url, init) => {
-    const response = await post(url, { ...init, signal: AbortSignal.timeout(10_000) });
-    return { ok: response.ok, status: response.status };
+    const response = await post(url, { ...init, signal: init.signal ?? AbortSignal.timeout(10_000) });
+    return { ok: response.ok, status: response.status, json: () => response.json() };
   };
   const now = new Date();
   const [command, what] = args;

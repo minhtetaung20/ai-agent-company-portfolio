@@ -5,9 +5,9 @@
 # No Higgsfield credits, no ElevenLabs credits, no posting.
 #
 # -Unattended (the scheduled run, D-071): no questions, no pauses; runs at most once a day, at the first check
-# after 15:00 (-FromHour) that finds the internet (phone hotspot); keeps the laptop awake while it works and until the draft video
+# after 08:00 (-FromHour) that finds the internet (phone hotspot); keeps the laptop awake while it works and until the draft video
 # is saved; writes company\data\daily-runs\<day>.log; tells the owner's phone how it went (if set up).
-param([switch]$Unattended, [int]$FromHour = 15)
+param([switch]$Unattended, [int]$FromHour = 8)
 
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot

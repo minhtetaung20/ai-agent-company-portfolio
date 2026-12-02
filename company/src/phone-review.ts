@@ -1,0 +1,306 @@
+// Review on the phone (D-072). Each video waiting for review is sent to the owner's Telegram chat as a small
+// video (720x1280, made in the same pass as the draft) with two buttons: Approve and Reject. Reject asks which
+// part was wrong (the same areas as the Review page) and then the reason, typed as a reply. The decision goes
+// through review.ts exactly like the Review page: Approve builds the posting package, whose caption, title and
+// steps are then sent to the phone so the owner can post from there; Reject becomes a lesson (and a script
+// revision only when the script is at fault).
+//
+// Safety:
+// - Only button presses and replies from the owner's own private chat (the chat id saved by setup-notify.cmd,
+//   checked against both the sender and the chat) are acted on. Everything else is ignored without an answer.
+// - Buttons carry a random 8-character card key, never a file name or id; an unknown key does nothing.
+// - Each Telegram update is handled once (its offset is saved); a decided video cannot be decided again.
+// - Nothing is posted. Video files larger than Telegram's 50 MB bot limit are not sent (text card only).
+// Log: data/phone-review.jsonl (append-only).
+
+import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { randomBytes } from "node:crypto";
+
+import { recordError } from "./health.ts";
+import { readJsonLines } from "./jsonl.ts";
+import { LESSON_AREAS } from "./lessons.ts";
+import { quietNow, readNotifySettings, validToken, type NotifyFetch } from "./notify.ts";
+import { decide, ReviewError, reviewViews, type ReviewView } from "./review.ts";
+
+type Card = { type: "card"; key: string; reviewId: string; messageId: number; withVideo: boolean; time: string };
+type Pending = { type: "pending"; key: string; area: string; promptId: number; time: string };
+type Done = { type: "done"; key: string; decision: "approved" | "rejected"; time: string };
+type Offset = { type: "offset"; next: number; time: string };
+type Row = Card | Pending | Done | Offset;
+
+export const TELEGRAM_VIDEO_LIMIT = 49 * 1024 * 1024;
+
+const AREA_LABEL: Record<string, string> = {
+  script: "Script / ဇာတ်ကြောင်း",
+  facts: "Facts / အချက်အလက်",
+  visuals: "Visuals / ပုံ",
+  subtitles: "Subtitles / စာတန်း",
+  caption: "Caption",
+  length: "Length / အရှည်",
+  voice: "Voice / အသံ",
+  other: "Other / အခြား",
+};
+
+const PLATFORM_NAME: Record<string, string> = { tiktok: "TikTok", youtube: "YouTube Shorts", facebook: "Facebook", instagram: "Instagram" };
+
+function logFile(dataDir: string): string {
+  return join(dataDir, "phone-review.jsonl");
+}
+
+function rows(dataDir: string): Row[] {
+  return readJsonLines<Row>(logFile(dataDir));
+}
+
+function write(dataDir: string, row: Row): void {
+  appendFileSync(logFile(dataDir), `${JSON.stringify(row)}\n`, "utf8");
+}
+
+export type Bot = (method: string, payload: Record<string, unknown> | FormData, signal?: AbortSignal) => Promise<{ ok: boolean; status: number; result: unknown }>;
+
+// One Telegram Bot API call. The token only ever goes into the request address.
+export function makeBot(token: string, fetchImpl: NotifyFetch): Bot {
+  return async (method, payload, signal) => {
+    if (!/^[A-Za-z]{3,40}$/.test(method)) throw new Error("bad method");
+    const form = payload instanceof FormData;
+    let response;
+    try {
+      response = await fetchImpl(`https://api.telegram.org/bot${token}/${method}`, {
+        method: "POST",
+        ...(form ? {} : { headers: { "content-type": "application/json" } }),
+        body: form ? payload : JSON.stringify(payload),
+        ...(signal ? { signal } : {}),
+      });
+    } catch {
+      return { ok: false, status: 0, result: null }; // the error message may hold the address: not kept
+    }
+    let result: unknown = null;
+    try {
+      const body = (await response.json?.()) as { result?: unknown } | undefined;
+      result = body?.result ?? null;
+    } catch {
+      result = null;
+    }
+    return { ok: response.ok, status: response.status, result };
+  };
+}
+
+function draftsDir(dataDir: string): string {
+  return join(dataDir, "..", "..", "content", "battle-atlas", "drafts");
+}
+
+// The phone copy of a review's video, if it was made and fits Telegram's limit.
+export function previewFor(dataDir: string, view: ReviewView): string | undefined {
+  const file = join(draftsDir(dataDir), view.video.replace(/\.mp4$/, ".preview.mp4"));
+  if (!existsSync(file)) return undefined;
+  const size = statSync(file).size;
+  return size > 0 && size <= TELEGRAM_VIDEO_LIMIT ? file : undefined;
+}
+
+function cardText(view: ReviewView): string {
+  const lines = [
+    `📋 Review: ${view.requestId} (${PLATFORM_NAME[view.platform] ?? view.platform})`,
+    `တင်မယ့်အချိန်: ${view.publishAt.replace("T", " ")}`,
+    `စစ်ရမယ့်နောက်ဆုံးအချိန်: ${view.dueAt.replace("T", " ")}`,
+    "",
+    view.caption.slice(0, 600),
+  ];
+  return lines.join("\n").slice(0, 1000);
+}
+
+function buttons(key: string): Record<string, unknown> {
+  return { inline_keyboard: [[{ text: "✅ Approve", callback_data: `a:${key}` }, { text: "❌ Reject", callback_data: `r:${key}` }]] };
+}
+
+// Sends a card for every waiting review that has none yet. A review whose phone copy is not there yet waits up
+// to 10 minutes for it (the draft saves it first), then gets a text card.
+export async function sendCards(eventLog: string, bot: Bot, now = new Date()): Promise<number> {
+  const dataDir = dirname(eventLog);
+  const settings = readNotifySettings(dataDir);
+  if (settings === null || quietNow(now)) return 0;
+  const carded = new Set(rows(dataDir).filter((r): r is Card => r.type === "card").map((r) => r.reviewId));
+  let sent = 0;
+  for (const view of reviewViews(dataDir, now).filter((v) => v.status === "waiting" && !carded.has(v.id))) {
+    const key = randomBytes(6).toString("base64url").slice(0, 8);
+    const file = previewFor(dataDir, view);
+    if (file === undefined && now.getTime() - Date.parse(view.createdAt) < 10 * 60_000) continue;
+    let reply;
+    if (file !== undefined) {
+      const form = new FormData();
+      form.set("chat_id", settings.chatId);
+      form.set("caption", cardText(view));
+      form.set("supports_streaming", "true");
+      form.set("reply_markup", JSON.stringify(buttons(key)));
+      form.set("video", new Blob([readFileSync(file)], { type: "video/mp4" }), `${view.id}.mp4`);
+      reply = await bot("sendVideo", form, AbortSignal.timeout(5 * 60_000));
+    } else {
+      reply = await bot("sendMessage", { chat_id: settings.chatId, text: `${cardText(view)}\n\n(Video ကို laptop ရဲ့ Review page မှာ ကြည့်ပါ)`, reply_markup: buttons(key) });
+    }
+    const messageId = Number((reply.result as { message_id?: unknown } | null)?.message_id);
+    if (!reply.ok || !Number.isInteger(messageId)) {
+      recordError(eventLog, "phone review", new Error(`Telegram did not take the review card (status ${reply.status})`), now);
+      break;
+    }
+    write(dataDir, { type: "card", key, reviewId: view.id, messageId, withVideo: file !== undefined, time: now.toISOString() });
+    sent += 1;
+  }
+  return sent;
+}
+
+type Update = {
+  update_id?: unknown;
+  callback_query?: { id?: unknown; from?: { id?: unknown }; data?: unknown; message?: { chat?: { id?: unknown }; message_id?: unknown } };
+  message?: { from?: { id?: unknown }; chat?: { id?: unknown; type?: unknown }; text?: unknown; reply_to_message?: { message_id?: unknown } };
+};
+
+function packageText(view: ReviewView, dataDir: string): string {
+  const dir = join(dataDir, "..", "..", "content", "battle-atlas", "packages", view.id);
+  const read = (name: string): string => {
+    try {
+      return readFileSync(join(dir, name), "utf8").trim();
+    } catch {
+      return "";
+    }
+  };
+  const parts = [
+    `📦 Post package: ${view.requestId} (${PLATFORM_NAME[view.platform] ?? view.platform}) — ${view.publishAt.replace("T", " ")}`,
+    "",
+    "Caption (copy):",
+    read("caption.txt") || view.caption,
+  ];
+  const title = read("title.txt");
+  if (title) parts.push("", "Title:", title);
+  const steps = read("post-steps-my.txt");
+  if (steps) parts.push("", "တင်နည်း:", steps);
+  return parts.join("\n").slice(0, 4000);
+}
+
+// Handles one batch of updates. Returns the number of decisions made.
+export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[], now = new Date()): Promise<number> {
+  const dataDir = dirname(eventLog);
+  const settings = readNotifySettings(dataDir);
+  if (settings === null) return 0;
+  const owner = settings.chatId;
+  let decisions = 0;
+  let next = 0;
+  for (const update of updates) {
+    if (typeof update.update_id === "number") next = Math.max(next, update.update_id + 1);
+    const all = rows(dataDir);
+    const cards = new Map(all.filter((r): r is Card => r.type === "card").map((r) => [r.key, r]));
+    const done = new Set(all.filter((r): r is Done => r.type === "done").map((r) => r.key));
+
+    const q = update.callback_query;
+    if (q !== undefined) {
+      if (String(q.from?.id) !== owner || String(q.message?.chat?.id) !== owner) continue; // not the owner: ignore
+      const answer = (text: string) => bot("answerCallbackQuery", { callback_query_id: String(q.id ?? ""), text: text.slice(0, 190) });
+      const match = /^(a|r|ra):([A-Za-z0-9_-]{8})(?::([a-z]{1,12}))?$/.exec(String(q.data ?? ""));
+      const card = match ? cards.get(match[2]!) : undefined;
+      if (match === null || card === undefined) {
+        await answer("ဒီခလုတ် မသုံးနိုင်တော့ပါ။");
+        continue;
+      }
+      const view = reviewViews(dataDir, now).find((v) => v.id === card.reviewId);
+      if (done.has(card.key) || view === undefined || view.status !== "waiting") {
+        await answer("ဒီ video ကို ဆုံးဖြတ်ပြီးသားပါ။");
+        continue;
+      }
+      if (match[1] === "a") {
+        try {
+          decide(dataDir, view.id, "approved", "", [], now);
+        } catch (error) {
+          await answer(error instanceof ReviewError ? error.message : "မမှတ်နိုင်ပါ");
+          continue;
+        }
+        write(dataDir, { type: "done", key: card.key, decision: "approved", time: now.toISOString() });
+        decisions += 1;
+        await answer("✅ Approve လုပ်ပြီးပါပြီ");
+        await bot("editMessageReplyMarkup", { chat_id: owner, message_id: card.messageId, reply_markup: { inline_keyboard: [[{ text: "✅ Approved", callback_data: "x" }]] } });
+        await bot("sendMessage", { chat_id: owner, text: packageText(view, dataDir) });
+      } else if (match[1] === "r") {
+        await answer("ဘယ်အပိုင်း မှားလဲ ရွေးပါ");
+        const keys = LESSON_AREAS.map((area) => ({ text: AREA_LABEL[area] ?? area, callback_data: `ra:${card.key}:${area}` }));
+        const rowsOfTwo = [];
+        for (let i = 0; i < keys.length; i += 2) rowsOfTwo.push(keys.slice(i, i + 2));
+        await bot("sendMessage", { chat_id: owner, text: `❌ ${view.requestId}: ဘယ်အပိုင်း ပြင်ရမလဲ?`, reply_markup: { inline_keyboard: rowsOfTwo } });
+      } else {
+        const area = match[3] ?? "";
+        if (!(LESSON_AREAS as readonly string[]).includes(area)) {
+          await answer("ဒီခလုတ် မသုံးနိုင်တော့ပါ။");
+          continue;
+        }
+        await answer(AREA_LABEL[area] ?? area);
+        const prompt = await bot("sendMessage", { chat_id: owner, text: `✍️ ${view.requestId} — ${AREA_LABEL[area]}: ဘာကြောင့် Reject လဲ ဒီ message ကို Reply လုပ်ပြီး ရေးပေးပါ။`, reply_markup: { force_reply: true } });
+        const promptId = Number((prompt.result as { message_id?: unknown } | null)?.message_id);
+        if (Number.isInteger(promptId)) write(dataDir, { type: "pending", key: card.key, area, promptId, time: now.toISOString() });
+      }
+      continue;
+    }
+
+    const m = update.message;
+    if (m !== undefined) {
+      if (String(m.from?.id) !== owner || String(m.chat?.id) !== owner || m.chat?.type !== "private") continue;
+      const replyTo = Number(m.reply_to_message?.message_id);
+      const pending = all.filter((r): r is Pending => r.type === "pending" && r.promptId === replyTo).at(-1);
+      if (pending === undefined || typeof m.text !== "string") continue; // ordinary messages are not commands
+      const card = cards.get(pending.key);
+      const view = card ? reviewViews(dataDir, now).find((v) => v.id === card.reviewId) : undefined;
+      if (card === undefined || view === undefined || done.has(card.key) || view.status !== "waiting") {
+        await bot("sendMessage", { chat_id: owner, text: "ဒီ video ကို ဆုံးဖြတ်ပြီးသားပါ။" });
+        continue;
+      }
+      try {
+        const result = decide(dataDir, view.id, "rejected", m.text, [pending.area], now);
+        write(dataDir, { type: "done", key: card.key, decision: "rejected", time: now.toISOString() });
+        decisions += 1;
+        await bot("editMessageReplyMarkup", { chat_id: owner, message_id: card.messageId, reply_markup: { inline_keyboard: [[{ text: "❌ Rejected", callback_data: "x" }]] } });
+        await bot("sendMessage", { chat_id: owner, text: `❌ Reject မှတ်ပြီးပါပြီ။ ဒီအမှားကို lesson အဖြစ် မှတ်ထားပြီး နောက် video တွေမှာ မဖြစ်အောင် ပြင်ပါမယ်။${result.revision ? `\nScript ပြန်ရေးဖို့ ${result.revision} ကို ထည့်ထားပါတယ်။` : ""}` });
+      } catch (error) {
+        await bot("sendMessage", { chat_id: owner, text: error instanceof ReviewError ? error.message : "မမှတ်နိုင်ပါ။ Laptop ရဲ့ Review page ကို သုံးပါ။" });
+      }
+    }
+  }
+  if (next > 0) write(dataDir, { type: "offset", next, time: now.toISOString() });
+  return decisions;
+}
+
+export function savedOffset(dataDir: string): number {
+  const last = rows(dataDir).filter((r): r is Offset => r.type === "offset").at(-1);
+  return last?.next ?? 0;
+}
+
+// Runs inside the office: long-polls Telegram for button presses (about one call every 25 seconds) and sends
+// cards for new reviews every minute. Stops with the office.
+export function phoneReviewLoop(eventLog: string, token: string | undefined, fetchImpl: NotifyFetch | undefined, now: () => Date): { stop: () => void } {
+  const dataDir = dirname(eventLog);
+  if (readNotifySettings(dataDir) === null || !validToken(token) || fetchImpl === undefined) return { stop: () => undefined };
+  const bot = makeBot(token, fetchImpl);
+  let running = true;
+  const controller = new AbortController();
+  const cardTimer = setInterval(() => {
+    void sendCards(eventLog, bot, now()).catch((error: unknown) => recordError(eventLog, "phone review", error, now()));
+  }, 60_000);
+  cardTimer.unref();
+  const poll = async (): Promise<void> => {
+    while (running) {
+      const reply = await bot("getUpdates", { offset: savedOffset(dataDir), timeout: 25, allowed_updates: ["callback_query", "message"] }, AbortSignal.any([controller.signal, AbortSignal.timeout(40_000)]));
+      if (!running) return;
+      if (reply.ok && Array.isArray(reply.result)) {
+        try {
+          await handleUpdates(eventLog, bot, reply.result as Update[], now());
+        } catch (error) {
+          recordError(eventLog, "phone review", error, now());
+        }
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 30_000).unref());
+      }
+    }
+  };
+  void poll();
+  return {
+    stop: () => {
+      running = false;
+      controller.abort();
+      clearInterval(cardTimer);
+    },
+  };
+}

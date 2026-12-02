@@ -1049,7 +1049,9 @@ export function yieldNow() {
   });
 }
 
-export async function encodeFrames(canvas, total, drawFrame, config, onProgress = () => {}, audio = null) {
+// preview (optional): { width, height, bitrate, out } also encodes a small copy from the same frames in the
+// same pass (for the phone review, D-072); its MP4 blob is put in preview.out.blob.
+export async function encodeFrames(canvas, total, drawFrame, config, onProgress = () => {}, audio = null, preview = null) {
   const samples = [];
   let avcC = null;
   let failure = null;
@@ -1065,6 +1067,24 @@ export async function encodeFrames(canvas, total, drawFrame, config, onProgress 
     },
   });
   encoder.configure(config);
+  // the small copy: same frames drawn scaled onto a second canvas
+  let small = null;
+  if (preview) {
+    small = { samples: [], avcC: null, canvas: new OffscreenCanvas(preview.width, preview.height) };
+    small.ctx = small.canvas.getContext("2d");
+    small.encoder = new VideoEncoder({
+      output: (chunk, meta) => {
+        if (meta?.decoderConfig?.description && small.avcC === null) small.avcC = new Uint8Array(meta.decoderConfig.description instanceof ArrayBuffer ? meta.decoderConfig.description : meta.decoderConfig.description.buffer);
+        const data = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(data);
+        small.samples.push({ data, key: chunk.type === "key" });
+      },
+      error: (e) => {
+        failure = e;
+      },
+    });
+    small.encoder.configure({ ...config, width: preview.width, height: preview.height, bitrate: preview.bitrate });
+  }
   let lastReport = 0;
   for (let i = 0; i < total; i += 1) {
     if (failure) throw failure;
@@ -1072,9 +1092,15 @@ export async function encodeFrames(canvas, total, drawFrame, config, onProgress 
     const frame = new VideoFrame(canvas, { timestamp: Math.round((i * 1e6) / FPS), duration: Math.round(1e6 / FPS) });
     encoder.encode(frame, { keyFrame: i % FPS === 0 });
     frame.close();
+    if (small) {
+      small.ctx.drawImage(canvas, 0, 0, small.canvas.width, small.canvas.height);
+      const sf = new VideoFrame(small.canvas, { timestamp: Math.round((i * 1e6) / FPS), duration: Math.round(1e6 / FPS) });
+      small.encoder.encode(sf, { keyFrame: i % (FPS * 2) === 0 });
+      sf.close();
+    }
     // keep the encoder's queue short so memory stays small and the window stays responsive
     let spins = 0;
-    while (encoder.encodeQueueSize > 3 && !failure) {
+    while ((encoder.encodeQueueSize > 3 || (small && small.encoder.encodeQueueSize > 3)) && !failure) {
       await new Promise((r) => setTimeout(r, spins++ < 20 ? 0 : 5));
     }
     await yieldNow();
@@ -1086,8 +1112,13 @@ export async function encodeFrames(canvas, total, drawFrame, config, onProgress 
   }
   await encoder.flush();
   encoder.close();
+  if (small) {
+    await small.encoder.flush();
+    small.encoder.close();
+  }
   if (failure) throw failure;
   if (avcC === null) throw new Error("The video encoder gave no stream header");
+  if (small && small.avcC !== null) preview.out.blob = muxMp4(small.samples, small.avcC, preview.width, preview.height, FPS, audio);
   return muxMp4(samples, avcC, W, H, FPS, audio);
 }
 

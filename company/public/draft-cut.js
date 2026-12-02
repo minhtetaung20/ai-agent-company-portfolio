@@ -300,7 +300,14 @@ async function main() {
       audio = await encodeAudio(mix.channels, audioConfig);
       sound = `${audioConfig.kind === "aac" ? "AAC" : "Opus"} voice${mix.used.length ? ` + ${mix.used.join(", ")}` : ""} at ${mix.final.toFixed(1)} LUFS`;
     }
-    const blob = await encodeFrames(canvas, total, (i) => cut.draw(i / FPS), config, (u) => say(`Putting the draft together: ${Math.round(u * 100)}%`), audio);
+    // a small copy (720x1280, about 1.6 Mbps) for review on the phone, made in the same pass (D-072)
+    const preview = config ? { width: 720, height: 1280, bitrate: 1_600_000, out: { blob: null } } : null;
+    const blob = await encodeFrames(canvas, total, (i) => cut.draw(i / FPS), config, (u) => say(`Putting the draft together: ${Math.round(u * 100)}%`), audio, preview);
+    if (preview?.out.blob) {
+      say("Saving the phone copy…");
+      // saved before the full draft, so the phone review finds it; a failure here never stops the draft
+      await fetch(`${data.saveUrl}/preview?token=${encodeURIComponent(data.token)}${data.lang === "my" ? "&lang=my" : ""}`, { method: data.saveMethod, headers: { "content-type": "video/mp4" }, body: preview.out.blob }).catch(() => {});
+    }
     say("Saving the draft…");
     const res = await fetch(`${data.saveUrl}?token=${encodeURIComponent(data.token)}${data.lang === "my" ? "&lang=my" : ""}`, { method: data.saveMethod, headers: { "content-type": "video/mp4" }, body: blob });
     if (!res.ok) throw new Error(`The office did not save it (${res.status}).`);

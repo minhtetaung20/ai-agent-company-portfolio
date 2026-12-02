@@ -94,6 +94,7 @@ import { renderTodayPage, todaySummary, type TodaySummary } from "./today.ts";
 import { readStoryboard, renderStoryboardPage, renderStudioList, studioPaths, type MapStatus } from "./video-studio.ts";
 import { placeFrom, weatherWatcher, type WeatherFetch } from "./weather.ts";
 import { notifyState, notifyWatcher, type NotifyFetch } from "./notify.ts";
+import { phoneReviewLoop } from "./phone-review.ts";
 import { backupData, healthChecks, recentErrors, recordError, renderHealthPage } from "./health.ts";
 import { BudgetError, budgetStatus, renderBudgetPage, setMonthlyBudget } from "./budget.ts";
 import { LessonError, setLessonActive } from "./lessons.ts";
@@ -109,7 +110,7 @@ import { AnalyticsError, analyticsDue, analyze, parseRetention, parseRetentionCs
 import { renderAnalyticsPage } from "./analytics-page.ts";
 import { InboxError, addComments, decideReply, inboxItems } from "./inbox.ts";
 import { renderInboxPage } from "./inbox-page.ts";
-import { DRAFT_SCRIPT, MapSpecError, RENDER_BODY_LIMIT, RENDER_SCRIPT, assetFile, draftInfo, recordRenderStatus, listRenders, mapPaths, readMapSpec, renderDraftPage, renderMapPage, saveDraft, saveRender, type DraftBoard } from "./map-render.ts";
+import { DRAFT_SCRIPT, MapSpecError, PREVIEW_BODY_LIMIT, RENDER_BODY_LIMIT, RENDER_SCRIPT, assetFile, draftInfo, recordRenderStatus, listRenders, mapPaths, readMapSpec, renderDraftPage, renderMapPage, saveDraft, savePreview, saveRender, type DraftBoard } from "./map-render.ts";
 import { talkToChief } from "./chief.ts";
 import { renderChiefPage } from "./chief-page.ts";
 import { moneySummary, renderMoneyPage, type MoneySummary } from "./money.ts";
@@ -384,6 +385,7 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
     notify: notifyState(dirname(filePath), env.CAPY_NOTIFY_TOKEN),
   });
   const notices = notifyWatcher(filePath, env.CAPY_NOTIFY_TOKEN, options.notifyFetch, now);
+  const phoneReview = phoneReviewLoop(filePath, env.CAPY_NOTIFY_TOKEN, options.notifyFetch, now);
   const tokens = new Map<string, StoredToken>();
   const chiefTokens = new Map<string, number>();
   const budgetTokens = new Map<string, number>();
@@ -444,6 +446,7 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
     close: () => new Promise((resolve, reject) => {
       weather.stop();
       notices.stop();
+      phoneReview.stop();
       clearInterval(backupTimer);
       server.close((error) => {
         if (error !== undefined) {
@@ -1753,6 +1756,29 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
       send(response, { status: 200, body: JSON.stringify({ wav: readFileSync(file).toString("base64") }), contentType: "application/json" });
       return;
     }
+    const previewMatch = /^\/draft\/([a-z0-9][a-z0-9-]{0,59})\/preview$/.exec(url.pathname);
+    if (request.method === "POST" && previewMatch !== null) {
+      const id = previewMatch[1]!;
+      const type = request.headers["content-type"];
+      if (!validOrigin(request.headers.origin, request.headers.referer, origin) || typeof type !== "string" || !/^video\/mp4\b/.test(type) || !renderTokenOk(url.searchParams.get("token"), `draft:${id}`)) {
+        request.resume();
+        send(response, { status: 403, body: officeMessagePage(NOT_RECORDED, "error") });
+        return;
+      }
+      const bytes = await readBytes(request, PREVIEW_BODY_LIMIT);
+      if (bytes === "too-large" || bytes === "invalid") {
+        send(response, { status: 413, body: officeMessagePage("That video is too large.", "error") });
+        return;
+      }
+      try {
+        const lang = url.searchParams.get("lang") === "my" ? "my" : "en";
+        const saved = await exclusive(() => savePreview(mapPaths(filePath), id, bytes, lang));
+        send(response, { status: 200, contentType: "application/json; charset=utf-8", body: JSON.stringify(saved) });
+      } catch (error) {
+        send(response, { status: 400, body: officeMessagePage(error instanceof MapSpecError ? error.message : NOT_RECORDED, "error") });
+      }
+      return;
+    }
     const statusMatch = /^\/draft\/([a-z0-9][a-z0-9-]{0,59})\/status$/.exec(url.pathname);
     if (request.method === "POST" && statusMatch !== null) {
       const id = statusMatch[1]!;
@@ -2672,8 +2698,8 @@ if (entry !== undefined && import.meta.url === pathToFileURL(entry).href) {
   // Phone notices go only to Telegram's own address (D-070), and only when the owner set them up.
   const notifyFetch: NotifyFetch = async (url, init) => {
     if (!url.startsWith("https://api.telegram.org/bot")) return { ok: false, status: 0 };
-    const response = await send(url, { ...init, signal: AbortSignal.timeout(10_000) });
-    return { ok: response.ok, status: response.status };
+    const response = await send(url, { ...init, signal: init.signal ?? AbortSignal.timeout(10_000) });
+    return { ok: response.ok, status: response.status, json: () => response.json() };
   };
   // Anything unexpected is written to the error log (no secrets) before the office stops.
   process.on("uncaughtException", (error) => {

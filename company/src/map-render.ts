@@ -215,6 +215,19 @@ export function saveDraft(paths: MapPaths, id: string, bytes: Buffer, lang = "en
   return { file: name, bytes: bytes.length };
 }
 
+// The small phone copy of a draft (D-072): drafts/<id>[.my].preview.mp4, at most 60 MB.
+export const PREVIEW_BODY_LIMIT = 60 * 1024 * 1024;
+export function savePreview(paths: MapPaths, id: string, bytes: Buffer, lang = "en"): { file: string; bytes: number } {
+  if (!SPEC_ID.test(id)) throw new MapSpecError("Bad id.");
+  if (!(bytes.length > 12 && bytes.subarray(4, 8).toString("latin1") === "ftyp")) throw new MapSpecError("That is not an MP4 video.");
+  mkdirSync(paths.drafts, { recursive: true });
+  const name = `${id}${lang === "my" ? ".my" : ""}.preview.mp4`;
+  const temp = join(paths.drafts, `.${name}.part`);
+  writeFileSync(temp, bytes);
+  renameSync(temp, join(paths.drafts, name));
+  return { file: name, bytes: bytes.length };
+}
+
 export type DraftVoice = { provider: string; totalSeconds: number; chunks: { file: string }[]; checks: string[] };
 
 export type DraftBurmese = { title: string; lines: string[] };
