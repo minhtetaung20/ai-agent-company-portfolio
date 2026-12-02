@@ -20,7 +20,7 @@ test("PowerShell scripts and starters are plain ASCII", () => {
 
 test("the night run never asks a question, removes the keys and runs at most once a day", () => {
   const daily = readFileSync(join(SCRIPTS, "daily.ps1"), "utf8");
-  assert.match(daily, /param\(\[switch\]\$Unattended\)/);
+  assert.match(daily, /param\(\[switch\]\$Unattended, \[int\]\$FromHour = 15\)/);
   assert.match(daily, /if \(Test-Path \$doneMark\) \{ exit 0 \}/);
   assert.match(daily, /Remove-Item Env:CAPY_TEXT_RUN_KEY/);
   assert.match(daily, /Remove-Item Env:CAPY_NOTIFY_TOKEN/);

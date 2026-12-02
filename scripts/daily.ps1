@@ -4,10 +4,10 @@
 # owner's Review page at least one day before its posting slot. Double-click daily.cmd.
 # No Higgsfield credits, no ElevenLabs credits, no posting.
 #
-# -Unattended (the scheduled night run, D-071): no questions, no pauses; runs at most once a day; waits up to
-# 10 minutes for the internet (phone hotspot); keeps the laptop awake while it works and until the draft video
+# -Unattended (the scheduled run, D-071): no questions, no pauses; runs at most once a day, at the first check
+# after 15:00 (-FromHour) that finds the internet (phone hotspot); keeps the laptop awake while it works and until the draft video
 # is saved; writes company\data\daily-runs\<day>.log; tells the owner's phone how it went (if set up).
-param([switch]$Unattended)
+param([switch]$Unattended, [int]$FromHour = 15)
 
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
@@ -39,19 +39,24 @@ function Stop-Starter([string]$message) {
 
 if ($Unattended) {
   if (Test-Path $doneMark) { exit 0 } # already ran today (a missed run that caught up, or a second trigger)
+  if ((Get-Date).Hour -lt $FromHour) { exit 0 } # before the daily window (for example a morning sign-in)
+  # Quick internet check first, so a check while the phone is away ends at once (no log, no notice).
+  $quick = $false
+  try { $quick = (Test-NetConnection -ComputerName "api.anthropic.com" -Port 443 -InformationLevel Quiet -WarningAction SilentlyContinue) } catch { }
+  if (-not $quick) { exit 0 }
   Start-Transcript -Path (Join-Path $runs "$day.log") -Append | Out-Null
   # Keep the laptop awake (not the screen) while this window works; normal sleep returns when it closes.
   Add-Type -Namespace Win32 -Name Power -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint esFlags);'
   [Win32.Power]::SetThreadExecutionState([uint32]"0x80000000" -bor [uint32]"0x00000001") | Out-Null
   Write-Host ("Night run started " + (Get-Date).ToString("yyyy-MM-dd HH:mm"))
-  # Wait for the internet (the phone hotspot may connect a little later), up to 10 minutes.
+  # The internet was there a moment ago; allow up to 3 minutes for a hotspot that drops briefly.
   $online = $false
-  for ($i = 0; $i -lt 10 -and -not $online; $i++) {
+  for ($i = 0; $i -lt 3 -and -not $online; $i++) {
     try { $online = (Test-NetConnection -ComputerName "api.anthropic.com" -Port 443 -InformationLevel Quiet -WarningAction SilentlyContinue) } catch { $online = $false }
     if (-not $online) { Start-Sleep -Seconds 60 }
   }
   if (-not $online) {
-    Write-Host "No internet for 10 minutes. Nothing was run; the task tries again in an hour."
+    Write-Host "The internet dropped. Nothing was run; the next check (in 30 minutes) tries again."
     try { Stop-Transcript | Out-Null } catch { }
     exit 1
   }

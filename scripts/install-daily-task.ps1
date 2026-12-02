@@ -1,13 +1,13 @@
 # The automatic night run (D-071). Registers one Windows Task Scheduler task for this Windows user:
-#   "AI Agents Company - night run": every day at the chosen time (default 20:00), first run 2026-12-05,
-#   runs scripts\daily.ps1 -Unattended in a hidden window.
-#   - Starts as soon as possible if the laptop was off or asleep at that time (a missed run catches up),
-#     and tries again every hour until midnight if there was no internet.
-#   - Wakes the laptop from sleep for it (not from shut down, and not with the lid closed on some laptops).
+#   "AI Agents Company - night run": from 2026-12-05, every day from 15:00 it checks every 30 minutes until
+#   midnight, and when you sign in to Windows, and runs scripts\daily.ps1 -Unattended in a hidden window.
+#   The first check that finds the laptop on and online (phone hotspot) does the day's run; the others do
+#   nothing (once a day). So no fixed home time is needed.
+#   - Does not wake a sleeping laptop (checks every 30 minutes would drain the battery while you are out).
 #   - Runs only when you are signed in to Windows (the draft video needs your screen session); never as admin.
 #   - Runs at most once a day, on battery too, and is stopped if it takes longer than 2 hours.
-# -Remove turns it off. -At "21:30" changes the time.
-param([switch]$Remove, [string]$At = "20:00", [string]$From = "2026-12-05")
+# -Remove turns it off. -At "17:00" changes when the checks begin.
+param([switch]$Remove, [string]$At = "15:00", [string]$From = "2026-12-05")
 
 $ErrorActionPreference = "Stop"
 $name = "AI Agents Company - night run"
@@ -32,16 +32,20 @@ $start = [datetime]::ParseExact("$From $At", "yyyy-MM-dd HH:mm", $null)
 if ($start -lt (Get-Date)) { $start = [datetime]::ParseExact(((Get-Date).ToString("yyyy-MM-dd") + " $At"), "yyyy-MM-dd HH:mm", $null) }
 
 $script = Join-Path $PSScriptRoot "daily.ps1"
-$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument ("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"" + $script + "`" -Unattended") -WorkingDirectory $repo
+$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument ("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"" + $script + "`" -Unattended -FromHour " + [int]$At.Substring(0, 2)) -WorkingDirectory $repo
 $trigger = New-ScheduledTaskTrigger -Daily -At $start
-# Tries again every hour until midnight if the internet was missing (the run itself does nothing twice a day).
-$retry = New-ScheduledTaskTrigger -Once -At $start -RepetitionInterval (New-TimeSpan -Hours 1) -RepetitionDuration (New-TimeSpan -Hours 3)
+# Checks again every 30 minutes until midnight (the run itself does nothing twice a day).
+$hoursLeft = 24 - $start.Hour - ($start.Minute / 60)
+$retry = New-ScheduledTaskTrigger -Once -At $start -RepetitionInterval (New-TimeSpan -Minutes 30) -RepetitionDuration (New-TimeSpan -Minutes ([int]($hoursLeft * 60) - 1))
 $trigger.Repetition = $retry.Repetition
-$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -WakeToRun -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 2) -MultipleInstances IgnoreNew
+# Also when you sign in to Windows (the run itself waits for the time window).
+$logon = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
+$triggers = @($trigger, $logon)
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 2) -MultipleInstances IgnoreNew
 $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
-Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description "AI Agents Company: plans, writes and drafts the day's video, then sends it to Review. Never posts. See docs\DECISIONS.md D-071." -Force | Out-Null
+Register-ScheduledTask -TaskName $name -Action $action -Trigger $triggers -Settings $settings -Principal $principal -Description "AI Agents Company: plans, writes and drafts the day's video, then sends it to Review. Never posts. See docs\DECISIONS.md D-071." -Force | Out-Null
 
-Write-Host ("The automatic night run is on: every day at " + $At + ", first run " + $start.ToString("yyyy-MM-dd HH:mm") + ". Use remove-daily-task.cmd to turn it off.")
+Write-Host ("The automatic run is on: once a day, at the first moment after " + $At + " that the laptop is on and online, starting " + $start.ToString("yyyy-MM-dd") + ". Use remove-daily-task.cmd to turn it off.")
 $answer = Read-Host "Type T and Enter to start one run now as a test (or just Enter to finish)"
 if ($answer -eq "T" -or $answer -eq "t") {
   Start-ScheduledTask -TaskName $name
