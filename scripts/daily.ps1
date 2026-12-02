@@ -3,17 +3,59 @@
 # (free Windows test voice for now) and then opens the draft cut, which saves the video and sends it to the
 # owner's Review page at least one day before its posting slot. Double-click daily.cmd.
 # No Higgsfield credits, no ElevenLabs credits, no posting.
+#
+# -Unattended (the scheduled night run, D-071): no questions, no pauses; runs at most once a day; waits up to
+# 10 minutes for the internet (phone hotspot); keeps the laptop awake while it works and until the draft video
+# is saved; writes company\data\daily-runs\<day>.log; tells the owner's phone how it went (if set up).
+param([switch]$Unattended)
 
 $ErrorActionPreference = "Stop"
+$repo = Split-Path -Parent $PSScriptRoot
+Set-Location $repo
+$runs = Join-Path $repo "company\data\daily-runs"
+New-Item -ItemType Directory -Force $runs | Out-Null
+$day = (Get-Date).ToString("yyyy-MM-dd")
+$doneMark = Join-Path $runs "$day.done"
+
+function Send-Notice([string]$what) {
+  # Phone notice (only if set up). Never fails the run.
+  try {
+    & node --experimental-strip-types (Join-Path $repo "company\src\notify.ts") event $what --file (Join-Path $repo "company\data\events.jsonl") 2>&1 | ForEach-Object {
+      if ("$_" -notmatch "ExperimentalWarning|trace-warnings") { Write-Host $_ }
+    }
+  } catch { }
+}
 
 function Stop-Starter([string]$message) {
   Write-Host $message
+  if ($Unattended) {
+    Send-Notice "daily-failed"
+    try { Stop-Transcript | Out-Null } catch { }
+    exit 1
+  }
   Read-Host "Press Enter to close" | Out-Null
   exit 1
 }
 
-$repo = Split-Path -Parent $PSScriptRoot
-Set-Location $repo
+if ($Unattended) {
+  if (Test-Path $doneMark) { exit 0 } # already ran today (a missed run that caught up, or a second trigger)
+  Start-Transcript -Path (Join-Path $runs "$day.log") -Append | Out-Null
+  # Keep the laptop awake (not the screen) while this window works; normal sleep returns when it closes.
+  Add-Type -Namespace Win32 -Name Power -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint esFlags);'
+  [Win32.Power]::SetThreadExecutionState([uint32]"0x80000000" -bor [uint32]"0x00000001") | Out-Null
+  Write-Host ("Night run started " + (Get-Date).ToString("yyyy-MM-dd HH:mm"))
+  # Wait for the internet (the phone hotspot may connect a little later), up to 10 minutes.
+  $online = $false
+  for ($i = 0; $i -lt 10 -and -not $online; $i++) {
+    try { $online = (Test-NetConnection -ComputerName "api.anthropic.com" -Port 443 -InformationLevel Quiet -WarningAction SilentlyContinue) } catch { $online = $false }
+    if (-not $online) { Start-Sleep -Seconds 60 }
+  }
+  if (-not $online) {
+    Write-Host "No internet for 10 minutes. Nothing was run; the task tries again in an hour."
+    try { Stop-Transcript | Out-Null } catch { }
+    exit 1
+  }
+}
 
 $nodeDir = Join-Path $env:LOCALAPPDATA "nodejs-v24"
 if (-not (Test-Path (Join-Path $nodeDir "node.exe"))) {
@@ -69,18 +111,55 @@ try {
     if ("$_" -notmatch "ExperimentalWarning|trace-warnings") { Write-Host $_ }
   }
   if ($LASTEXITCODE -ne 0) { $failed = $true }
-  # Phone notice (only if set up): the daily run finished, or something failed.
-  $step = if ($failed) { "daily-failed" } else { "daily-done" }
-  & node --experimental-strip-types (Join-Path $repo "company\src\notify.ts") event $step --file (Join-Path $repo "company\data\events.jsonl") 2>&1 | ForEach-Object {
-    if ("$_" -notmatch "ExperimentalWarning|trace-warnings") { Write-Host $_ }
-  }
 } finally {
   Remove-Item Env:CAPY_TEXT_RUN_KEY -ErrorAction SilentlyContinue
   Remove-Item Env:TEXT_RUN_MODE -ErrorAction SilentlyContinue
-  Remove-Item Env:CAPY_NOTIFY_TOKEN -ErrorAction SilentlyContinue
   Write-Host "Finished. The key was removed from this window."
 }
 # The draft video is drawn in its own window (one at a time); it goes to Review by itself when saved.
 Write-Host "Opening the draft cut for the newest video..."
-Start-Process powershell.exe -WindowStyle Hidden -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "make-draft.ps1"))
+$started = Get-Date
+$pickFile = Join-Path $repo "company\data\draft-pick.txt"
+Remove-Item $pickFile -ErrorAction SilentlyContinue
+$draftArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "make-draft.ps1"))
+if ($Unattended) { $draftArgs += "-Quiet" }
+Start-Process powershell.exe -WindowStyle Hidden -ArgumentList $draftArgs
+
+if ($Unattended) {
+  # Wait (awake) until the English and Burmese drafts are saved, a draft fails, or 45 minutes pass.
+  $pick = $null
+  for ($i = 0; $i -lt 60 -and $null -eq $pick; $i++) {
+    if (Test-Path $pickFile) { $pick = (Get-Content $pickFile -Raw).Trim() } else { Start-Sleep -Seconds 2 }
+  }
+  if ($pick -and $pick -ne "none") {
+    $drafts = Join-Path $repo "content\battle-atlas\drafts"
+    $statusFile = Join-Path $repo "company\data\render-status.json"
+    $deadline = $started.AddMinutes(45)
+    $result = "waiting"
+    while ($result -eq "waiting" -and (Get-Date) -lt $deadline) {
+      Start-Sleep -Seconds 20
+      $my = Join-Path $drafts "$pick.my.mp4"
+      if ((Test-Path $my) -and (Get-Item $my).LastWriteTime -gt $started) { $result = "saved" }
+      elseif (Test-Path $statusFile) {
+        try {
+          $st = Get-Content $statusFile -Raw | ConvertFrom-Json
+          if ($st.state -eq "failed" -and [datetime]$st.time -gt $started) { $result = "failed" }
+        } catch { }
+      }
+    }
+    Write-Host ("Draft " + $pick + ": " + $result)
+    if ($result -ne "saved") { $failed = $true }
+  } else {
+    Write-Host "No new storyboard needed a draft video today."
+  }
+  if ($failed) { Send-Notice "daily-failed" } else { Send-Notice "daily-done" }
+  Remove-Item Env:CAPY_NOTIFY_TOKEN -ErrorAction SilentlyContinue
+  Set-Content -Path $doneMark -Value ("finished " + (Get-Date).ToString("yyyy-MM-dd HH:mm") + $(if ($failed) { " with problems" } else { "" }))
+  Write-Host ("Night run finished " + (Get-Date).ToString("yyyy-MM-dd HH:mm"))
+  try { Stop-Transcript | Out-Null } catch { }
+  exit 0
+}
+
+if ($failed) { Send-Notice "daily-failed" } else { Send-Notice "daily-done" }
+Remove-Item Env:CAPY_NOTIFY_TOKEN -ErrorAction SilentlyContinue
 Read-Host "Press Enter to close" | Out-Null
