@@ -51,6 +51,10 @@ $env:CAPY_TEXT_RUN_KEY = $plain
 Remove-Variable plain
 $env:TEXT_RUN_MODE = "live"
 $env:OFFICE_PORT = "$port"
+# Phone notices (optional, D-070): the bot token for this window only.
+$notifyToken = Get-CapyNotifyToken
+if (-not [string]::IsNullOrWhiteSpace($notifyToken)) { $env:CAPY_NOTIFY_TOKEN = $notifyToken }
+Remove-Variable notifyToken
 
 # The laptop's own location, for the live weather in the city view. Windows asks for it only if location is
 # turned on for apps; it is rounded to about 1 km and never leaves the laptop except to the weather service.
@@ -83,6 +87,7 @@ try {
   Remove-Item Env:CAPY_TEXT_RUN_KEY -ErrorAction SilentlyContinue
   Remove-Item Env:TEXT_RUN_MODE -ErrorAction SilentlyContinue
   Remove-Item Env:OFFICE_PORT -ErrorAction SilentlyContinue
+  Remove-Item Env:CAPY_NOTIFY_TOKEN -ErrorAction SilentlyContinue
   Remove-Item Env:OFFICE_LAT -ErrorAction SilentlyContinue
   Remove-Item Env:OFFICE_LON -ErrorAction SilentlyContinue
 }

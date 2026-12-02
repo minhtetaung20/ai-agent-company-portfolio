@@ -57,3 +57,9 @@ public static class CapyCred {
 function Get-CapyStoredKey { [CapyCred]::Read($CapyCredentialTarget) }
 function Set-CapyStoredKey([string]$key) { [CapyCred]::Write($CapyCredentialTarget, $key) }
 function Remove-CapyStoredKey { [CapyCred]::Delete($CapyCredentialTarget) }
+
+# Phone notices (D-070): the Telegram bot token, stored the same way under its own name.
+$CapyNotifyTarget = "capy-company/notify-bot-token"
+function Get-CapyNotifyToken { [CapyCred]::Read($CapyNotifyTarget) }
+function Set-CapyNotifyToken([string]$token) { [CapyCred]::Write($CapyNotifyTarget, $token) }
+function Remove-CapyNotifyToken { [CapyCred]::Delete($CapyNotifyTarget) }

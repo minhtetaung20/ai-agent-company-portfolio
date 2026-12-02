@@ -33,33 +33,51 @@ if ([string]::IsNullOrWhiteSpace($plain)) {
 $env:CAPY_TEXT_RUN_KEY = $plain
 Remove-Variable plain
 $env:TEXT_RUN_MODE = "live"
+# Phone notices (optional, D-070): the bot token for this window only.
+$notifyToken = Get-CapyNotifyToken
+if (-not [string]::IsNullOrWhiteSpace($notifyToken)) { $env:CAPY_NOTIFY_TOKEN = $notifyToken }
+Remove-Variable notifyToken
 
 $ErrorActionPreference = "Continue"
+$failed = $false
 try {
   & node --experimental-strip-types (Join-Path $repo "company\src\daily.ts") plan 2>&1 | ForEach-Object {
     if ("$_" -notmatch "ExperimentalWarning|trace-warnings") { Write-Host $_ }
   }
+  if ($LASTEXITCODE -ne 0) { $failed = $true }
   & node --experimental-strip-types (Join-Path $repo "company\src\script-desk.ts") run-pending 2>&1 | ForEach-Object {
     if ("$_" -notmatch "ExperimentalWarning|trace-warnings") { Write-Host $_ }
   }
+  if ($LASTEXITCODE -ne 0) { $failed = $true }
   & node --experimental-strip-types (Join-Path $repo "company\src\video-studio.ts") mock-all 2>&1 | ForEach-Object {
     if ("$_" -notmatch "ExperimentalWarning|trace-warnings") { Write-Host $_ }
   }
+  if ($LASTEXITCODE -ne 0) { $failed = $true }
   & node --experimental-strip-types (Join-Path $repo "company\src\map-planner.ts") plan-all 2>&1 | ForEach-Object {
     if ("$_" -notmatch "ExperimentalWarning|trace-warnings") { Write-Host $_ }
   }
+  if ($LASTEXITCODE -ne 0) { $failed = $true }
   & node --experimental-strip-types (Join-Path $repo "company\src\voice.ts") make-missing windows 2>&1 | ForEach-Object {
     if ("$_" -notmatch "ExperimentalWarning|trace-warnings") { Write-Host $_ }
   }
+  if ($LASTEXITCODE -ne 0) { $failed = $true }
   & node --experimental-strip-types (Join-Path $repo "company\src\analytics.ts") due 2>&1 | ForEach-Object {
     if ("$_" -notmatch "ExperimentalWarning|trace-warnings") { Write-Host $_ }
   }
+  if ($LASTEXITCODE -ne 0) { $failed = $true }
   & node --experimental-strip-types (Join-Path $repo "company\src\report.ts") weekly-if-sunday 2>&1 | ForEach-Object {
+    if ("$_" -notmatch "ExperimentalWarning|trace-warnings") { Write-Host $_ }
+  }
+  if ($LASTEXITCODE -ne 0) { $failed = $true }
+  # Phone notice (only if set up): the daily run finished, or something failed.
+  $step = if ($failed) { "daily-failed" } else { "daily-done" }
+  & node --experimental-strip-types (Join-Path $repo "company\src\notify.ts") event $step --file (Join-Path $repo "company\data\events.jsonl") 2>&1 | ForEach-Object {
     if ("$_" -notmatch "ExperimentalWarning|trace-warnings") { Write-Host $_ }
   }
 } finally {
   Remove-Item Env:CAPY_TEXT_RUN_KEY -ErrorAction SilentlyContinue
   Remove-Item Env:TEXT_RUN_MODE -ErrorAction SilentlyContinue
+  Remove-Item Env:CAPY_NOTIFY_TOKEN -ErrorAction SilentlyContinue
   Write-Host "Finished. The key was removed from this window."
 }
 # The draft video is drawn in its own window (one at a time); it goes to Review by itself when saved.

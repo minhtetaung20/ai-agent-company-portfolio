@@ -25,6 +25,7 @@ deleted without the owner's approval, and every paid step stays inside a monthly
 | **Package** | Approved videos become posting packages: file, caption, title/description with sources, AI-label decision, and step-by-step posting notes in Burmese. |
 | **Learn** | 24 h after posting, the numbers are analysed shot by shot (retention drops tied to what was on screen), and weak points feed the next videos. |
 | **Engage** | A comment inbox sorts comments and drafts polite replies in the commenter's language; spam, insults and sensitive topics go to the owner. |
+| **Notify** | One-way phone notices (Telegram) when a video waits for review, a review is late, numbers are due, errors appear or the budget runs low; deduplicated, rate-limited, held during quiet hours, token kept in Windows Credential Manager. |
 
 ## Architecture
 
@@ -57,7 +58,7 @@ coffee breaks, the city follows Japan's time, season and live weather, and each 
 - **Frame-exact video in the browser**: frames are drawn at exact timestamps and encoded with WebCodecs, so a slow laptop takes longer but never drops frames; audio is mixed and loudness-normalised in JavaScript.
 - **Playbook as code**: platform rules (length, captions, AI labels, safe areas, loudness) live in a versioned rules file and block releases that break them.
 - **Decision log**: every behaviour change is recorded with its reason and consequence (`docs/DECISIONS.md`, 60+ entries).
-- **Tests**: 374 automated tests (`node --test`) covering money limits, security checks, pipelines and pages.
+- **Tests**: 382 automated tests (`node --test`) covering money limits, security checks, pipelines and pages.
 
 ## Repository layout
 

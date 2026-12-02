@@ -15,7 +15,7 @@ export type Check = { name: string; ok: boolean; detail: string };
 
 export type ErrorRecord = { time: string; where: string; message: string };
 
-const SECRET = /(sk-[A-Za-z0-9_-]{6,}|x-api-key[^,;]*|Bearer\s+\S+)/gi;
+const SECRET = /(sk-[A-Za-z0-9_-]{6,}|x-api-key[^,;]*|Bearer\s+\S+|bot\d{6,12}:[A-Za-z0-9_-]{20,}|\b\d{6,12}:AA[A-Za-z0-9_-]{20,})/gi;
 
 // Error messages are cut short and anything that looks like a key is removed before they are written.
 export function cleanMessage(message: string): string {
@@ -105,6 +105,7 @@ export type HealthInput = {
   weather: { fetchedAt: string } | null;
   weatherPlace: boolean;
   sceneFile: string;
+  notify?: { setUp: boolean; tokenPresent: boolean; waiting: number; lastSent: string | null };
   today: string;
   now: Date;
 };
@@ -147,6 +148,14 @@ export function healthChecks(input: HealthInput): Check[] {
       detail: !input.weatherPlace ? "no place (season is used)" : input.weather === null ? "waiting for the first reading" : `last reading ${input.weather.fetchedAt.slice(11, 16)} UTC`,
     },
   ];
+  if (input.notify !== undefined) {
+    const n = input.notify;
+    checks.push(!n.setUp
+      ? { name: "Phone notices", ok: true, detail: "not set up (optional: setup-notify.cmd)" }
+      : !n.tokenPresent
+        ? { name: "Phone notices", ok: false, detail: "set up, but the bot token was not found: run setup-notify.cmd again" }
+        : { name: "Phone notices", ok: true, detail: `on; ${n.waiting} waiting; last sent ${n.lastSent ?? "never"}` });
+  }
   const last = lastBackup(input.eventLog);
   checks.push({ name: "Daily backup", ok: last === input.today, detail: last === null ? "no backup yet" : `last ${last}` });
   const errors = recentErrors(input.eventLog, 50);

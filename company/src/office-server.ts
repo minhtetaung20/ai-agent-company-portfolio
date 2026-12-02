@@ -93,6 +93,7 @@ import { renderScriptList, renderScriptPackage, scriptPaths } from "./script-pag
 import { renderTodayPage, todaySummary, type TodaySummary } from "./today.ts";
 import { readStoryboard, renderStoryboardPage, renderStudioList, studioPaths, type MapStatus } from "./video-studio.ts";
 import { placeFrom, weatherWatcher, type WeatherFetch } from "./weather.ts";
+import { notifyState, notifyWatcher, type NotifyFetch } from "./notify.ts";
 import { backupData, healthChecks, recentErrors, recordError, renderHealthPage } from "./health.ts";
 import { BudgetError, budgetStatus, renderBudgetPage, setMonthlyBudget } from "./budget.ts";
 import { LessonError, setLessonActive } from "./lessons.ts";
@@ -341,6 +342,8 @@ export type OfficeServerOptions = {
   port?: number;
   // How the weather is fetched. Missing means no weather (tests); the CLI entry passes the platform fetch.
   weatherFetch?: WeatherFetch;
+  // How phone notices are sent (D-070). Missing means none (tests); the CLI entry passes the platform fetch.
+  notifyFetch?: NotifyFetch;
 };
 
 export async function startOfficeServer(options: OfficeServerOptions): Promise<RunningOfficeServer> {
@@ -378,7 +381,9 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
     sceneFile: SCENE_FILE,
     today: ownerToday(now()),
     now: now(),
+    notify: notifyState(dirname(filePath), env.CAPY_NOTIFY_TOKEN),
   });
+  const notices = notifyWatcher(filePath, env.CAPY_NOTIFY_TOKEN, options.notifyFetch, now);
   const tokens = new Map<string, StoredToken>();
   const chiefTokens = new Map<string, number>();
   const budgetTokens = new Map<string, number>();
@@ -438,6 +443,7 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
     origin,
     close: () => new Promise((resolve, reject) => {
       weather.stop();
+      notices.stop();
       clearInterval(backupTimer);
       server.close((error) => {
         if (error !== undefined) {
@@ -2660,9 +2666,15 @@ if (entry !== undefined && import.meta.url === pathToFileURL(entry).href) {
   }
   const wanted = Number(process.env.OFFICE_PORT ?? "");
   const fixedPort = Number.isInteger(wanted) && wanted >= 1024 && wanted <= 65535 ? wanted : 0;
-  // The only outside call the office makes: the free weather forecast for the laptop's area (D-052).
+  // Outside calls: the free weather forecast for the laptop's area (D-052) and the owner's phone notices (D-070).
   const send = globalThis["fetch"] as typeof fetch;
   const platformFetch: WeatherFetch = (url) => send(url, { signal: AbortSignal.timeout(10_000) });
+  // Phone notices go only to Telegram's own address (D-070), and only when the owner set them up.
+  const notifyFetch: NotifyFetch = async (url, init) => {
+    if (!url.startsWith("https://api.telegram.org/bot")) return { ok: false, status: 0 };
+    const response = await send(url, { ...init, signal: AbortSignal.timeout(10_000) });
+    return { ok: response.ok, status: response.status };
+  };
   // Anything unexpected is written to the error log (no secrets) before the office stops.
   process.on("uncaughtException", (error) => {
     recordError(resolveLogPath(file), "office process", error);
@@ -2671,7 +2683,7 @@ if (entry !== undefined && import.meta.url === pathToFileURL(entry).href) {
   process.on("unhandledRejection", (error) => {
     recordError(resolveLogPath(file), "office process (promise)", error);
   });
-  void startOfficeServer({ filePath: resolveLogPath(file), port: fixedPort, weatherFetch: platformFetch }).then(
+  void startOfficeServer({ filePath: resolveLogPath(file), port: fixedPort, weatherFetch: platformFetch, notifyFetch }).then(
     (running) => {
       process.stdout.write(`listening ${running.origin}\n`);
     },
