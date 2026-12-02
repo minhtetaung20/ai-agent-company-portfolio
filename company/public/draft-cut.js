@@ -2,7 +2,7 @@
 // Map shots are drawn by the map renderer; image and clip shots show a placeholder card until
 // Higgsfield is connected; the narration is burned in as Battle Atlas style subtitles.
 // Silent for now (the voice is the next step). Free: nothing is sent anywhere.
-import { FPS, H, ShotPainter, W, audioEncoderConfig, easeOut, encodeAudio, encodeFrames, encoderConfig, loadAssets, mixVoice } from "/map-render.js";
+import { FPS, H, ShotPainter, W, audioEncoderConfig, easeOut, setAspect, encodeAudio, encodeFrames, encoderConfig, loadAssets, mixVoice } from "/map-render.js";
 
 const PAPER = "rgb(236,228,208)";
 const INK = "rgb(28,28,32)";
@@ -53,7 +53,7 @@ function drawCaption(g, words, active) {
     lines[lines.length - 1].push(i);
     lineWidth += (lineWidth > 0 ? space : 0) + widths[i];
   });
-  const y0 = 1420 - (lines.length - 1) * size * 0.6;
+  const y0 = captionY() - (lines.length - 1) * size * 0.6;
   lines.forEach((line, li) => {
     const total = line.reduce((acc, i, k) => acc + widths[i] + (k > 0 ? space : 0), 0);
     let x = (W - total) / 2;
@@ -69,6 +69,11 @@ function drawCaption(g, words, active) {
     }
   });
   g.restore();
+}
+
+// Subtitles sit low in the frame: above the TikTok buttons when vertical, near the bottom when 16:9.
+function captionY() {
+  return H > W ? 1420 : H - 150;
 }
 
 // Burmese subtitles: the whole phrase in white (Burmese has no word spaces to highlight), shaped by the
@@ -95,7 +100,7 @@ function drawBurmeseCaption(g, text) {
   g.textAlign = "center";
   g.textBaseline = "middle";
   const lines = wrapText(g, text, W - 160).slice(0, 3);
-  const y0 = 1420 - (lines.length - 1) * size * 0.75;
+  const y0 = captionY() - (lines.length - 1) * size * 0.75;
   lines.forEach((line, i) => {
     const y = y0 + i * size * 1.5;
     g.lineJoin = "round";
@@ -125,17 +130,31 @@ function wrapText(g, text, maxWidth) {
 
 // Placeholder for an image or clip shot that Higgsfield will make later.
 function drawPlaceholder(g, shot, t, header) {
-  const dur = shot.end - shot.start;
+  // drawn in the vertical layout; a 16:9 frame shows it scaled in the middle
   g.fillStyle = PAPER;
   g.fillRect(0, 0, W, H);
+  const PW = 1080;
+  const PH = 1920;
+  const k = Math.min(W / PW, H / PH);
+  g.save();
+  g.translate((W - PW * k) / 2, (H - PH * k) / 2);
+  g.scale(k, k);
+  drawPlaceholderPortrait(g, shot, t, header, PW, PH);
+  g.restore();
+}
+
+function drawPlaceholderPortrait(g, shot, t, header, PW, PH) {
+  const dur = shot.end - shot.start;
+  g.fillStyle = PAPER;
+  g.fillRect(0, 0, PW, PH);
   const zoom = 1 + 0.04 * (t / Math.max(0.1, dur));
   g.save();
-  g.translate(W / 2, H / 2);
+  g.translate(PW / 2, PH / 2);
   g.scale(zoom, zoom);
-  g.translate(-W / 2, -H / 2);
+  g.translate(-PW / 2, -PH / 2);
   g.fillStyle = "rgba(60,50,40,0.08)";
   g.beginPath();
-  g.roundRect(90, 520, W - 180, 820, 36);
+  g.roundRect(90, 520, PW - 180, 820, 36);
   g.fill();
   g.strokeStyle = shot.media === "clip" ? "rgba(216,154,63,0.9)" : "rgba(192,116,154,0.9)";
   g.lineWidth = 6;
@@ -146,35 +165,35 @@ function drawPlaceholder(g, shot, t, header) {
   g.textBaseline = "middle";
   g.fillStyle = shot.media === "clip" ? "rgb(170,110,30)" : "rgb(150,70,110)";
   g.font = "600 40px Oswald, sans-serif";
-  g.fillText(`${shot.media === "clip" ? "VIDEO CLIP" : "IMAGE"} · SHOT ${shot.number}`, W / 2, 600);
+  g.fillText(`${shot.media === "clip" ? "VIDEO CLIP" : "IMAGE"} · SHOT ${shot.number}`, PW / 2, 600);
   g.fillStyle = INK;
   g.font = "700 58px Cinzel, Georgia, serif";
   const title = String(shot.onScreen || shot.type).replace(/^"|"$/g, "");
-  wrapText(g, title.toUpperCase(), W - 280).slice(0, 4).forEach((line, i) => g.fillText(line, W / 2, 740 + i * 74));
+  wrapText(g, title.toUpperCase(), PW - 280).slice(0, 4).forEach((line, i) => g.fillText(line, PW / 2, 740 + i * 74));
   g.fillStyle = "rgb(110,100,85)";
   g.font = "400 30px Oswald, sans-serif";
-  wrapText(g, String(shot.prompt), W - 300).slice(0, 6).forEach((line, i) => g.fillText(line, W / 2, 1050 + i * 42));
+  wrapText(g, String(shot.prompt), PW - 300).slice(0, 6).forEach((line, i) => g.fillText(line, PW / 2, 1050 + i * 42));
   g.restore();
   g.textAlign = "center";
   g.textBaseline = "middle";
   if (header) {
     g.fillStyle = RED;
     g.font = "700 56px Cinzel, Georgia, 'Myanmar Text', serif";
-    g.fillText(header.date ?? "", W / 2, 140);
+    g.fillText(header.date ?? "", PW / 2, 140);
     g.fillStyle = INK;
     // shrink a long title (for example the Burmese one) so it fits the frame
     const size = header.titleSize ?? 86;
     g.font = `700 ${size}px Oswald, 'Myanmar Text', sans-serif`;
     const w = g.measureText(header.title ?? "").width;
     if (w > 980) g.font = `700 ${Math.floor((size * 980) / w)}px Oswald, 'Myanmar Text', sans-serif`;
-    g.fillText(header.title ?? "", W / 2, 222);
+    g.fillText(header.title ?? "", PW / 2, 222);
   }
   g.fillStyle = "rgba(28,28,32,0.85)";
   g.font = "700 34px Cinzel, Georgia, serif";
-  g.fillText("BATTLE ATLAS", W / 2, H - 120);
+  g.fillText("BATTLE ATLAS", PW / 2, PH - 120);
   g.fillStyle = "rgb(150,140,120)";
   g.font = "500 26px Oswald, sans-serif";
-  g.fillText("DRAFT · placeholder until Higgsfield is connected", W / 2, H - 70);
+  g.fillText("DRAFT · placeholder until Higgsfield is connected", PW / 2, PH - 70);
 }
 
 export class DraftCut {
@@ -267,6 +286,7 @@ async function main() {
     if (status) status.textContent = m;
     report(state, m);
   };
+  setAspect(data.aspect);
   const canvas = document.getElementById("frame");
   canvas.width = W;
   canvas.height = H;
@@ -301,7 +321,7 @@ async function main() {
       sound = `${audioConfig.kind === "aac" ? "AAC" : "Opus"} voice${mix.used.length ? ` + ${mix.used.join(", ")}` : ""} at ${mix.final.toFixed(1)} LUFS`;
     }
     // a small copy (720x1280, about 1.6 Mbps) for review on the phone, made in the same pass (D-072)
-    const preview = config ? { width: 720, height: 1280, bitrate: 1_600_000, out: { blob: null } } : null;
+    const preview = config ? { width: W > H ? 640 : 720, height: W > H ? 360 : 1280, bitrate: W > H ? 350_000 : 1_600_000, out: { blob: null } } : null;
     const blob = await encodeFrames(canvas, total, (i) => cut.draw(i / FPS), config, (u) => say(`Putting the draft together: ${Math.round(u * 100)}%`), audio, preview);
     if (preview?.out.blob) {
       say("Saving the phone copy…");
@@ -312,9 +332,13 @@ async function main() {
     const res = await fetch(`${data.saveUrl}?token=${encodeURIComponent(data.token)}${data.lang === "my" ? "&lang=my" : ""}`, { method: data.saveMethod, headers: { "content-type": "video/mp4" }, body: blob });
     if (!res.ok) throw new Error(`The office did not save it (${res.status}).`);
     document.body.dataset.done = "saved";
-    // the daily run makes the Burmese (Facebook) version right after the English one, in the same window
-    if (params.get("then") === "my" && data.lang !== "my" && data.hasBurmese) {
-      setTimeout(() => location.assign(`${location.pathname}?auto=1&lang=my`), 1500);
+    // the daily run makes the Burmese (Facebook) version right after the English one, in the same window,
+    // then goes on to the next video that needs a draft (the long video's clips, D-074)
+    const then = params.get("then");
+    if (then === "my" && data.lang !== "my" && data.hasBurmese) {
+      setTimeout(() => location.assign(`${location.pathname}?auto=1&lang=my&then=next`), 1500);
+    } else if (then === "my" || then === "next") {
+      setTimeout(() => location.assign("/draft-next?auto=1"), 1500);
     }
     say(`Done. Draft saved (${cut.seconds.toFixed(1)} s, ${(blob.size / 1e6).toFixed(1)} MB, ${sound}).`, "done");
   };

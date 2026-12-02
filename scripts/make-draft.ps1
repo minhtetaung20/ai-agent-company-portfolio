@@ -1,5 +1,5 @@
-# Puts together the draft video of the newest Battle Atlas storyboard that has no draft yet (or the one
-# named with -Id). It restarts the office and opens the draft cut page, which draws every frame and saves
+# Puts together the draft videos that are waiting, one after another in one window: the weekly long video
+# (English, then Burmese), then its clips, then shorts (or only the one named with -Id). It restarts the office and opens the draft cut page, which draws every frame and saves
 # content\battle-atlas\drafts\<id>.mp4. Free; nothing is posted.
 # -Quiet (the night run): no message boxes; writes the chosen id (or "none") to company\data\draft-pick.txt.
 param([string]$Id = "", [switch]$Quiet)
@@ -21,19 +21,20 @@ if (Test-Path $statusFile) {
     Say-Done "A draft video is already being made ($($last.message)). Please wait for it to finish."
   }
 }
-$boards = Join-Path $repo "content\battle-atlas\studio"
-$drafts = Join-Path $repo "content\battle-atlas\drafts"
+$then = "my"
 if ($Id -eq "") {
-  $next = Get-ChildItem $boards -Filter *.json -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending |
-    Where-Object {
-      $draft = Join-Path $drafts ($_.BaseName + ".mp4")
-      $timeline = Join-Path $repo ("content\battle-atlas\voice\" + $_.BaseName + "\timeline.json")
-      (-not (Test-Path $draft)) -or ((Test-Path $timeline) -and ((Get-Item $timeline).LastWriteTime -gt (Get-Item $draft).LastWriteTime))
-    } | Select-Object -First 1
-  if (-not $next) {
+  # The office picks the next video (D-074): the weekly long video, then its clips, then shorts.
+  $nodeDir = Join-Path $env:LOCALAPPDATA "nodejs-v24"
+  if (Test-Path (Join-Path $nodeDir "node.exe")) { $env:Path = "$nodeDir;" + $env:Path }
+  $ErrorActionPreference = "Continue"
+  $answer = (& node --no-warnings --experimental-strip-types (Join-Path $repo "company\src\draft-queue.ts") next 2>$null | Select-Object -Last 1)
+  $ErrorActionPreference = "Stop"
+  if (-not $answer -or $answer -eq "none") {
     Say-Done "Every storyboard already has a draft video. Nothing to do."
   }
-  $Id = $next.BaseName
+  $parts = "$answer".Trim().Split(" ")
+  $Id = $parts[0]
+  if ($parts.Count -gt 1) { $then = $parts[1] }
 }
 if ($Quiet) { Set-Content -Path $pickFile -Value $Id }
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File (Join-Path $PSScriptRoot "start-app.ps1") -Page "draft/$($Id)?auto=1&then=my"
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File (Join-Path $PSScriptRoot "start-app.ps1") -Page "draft/$($Id)?auto=1&then=$then"

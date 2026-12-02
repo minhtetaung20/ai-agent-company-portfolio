@@ -80,11 +80,12 @@ export function validateMapSpec(raw: unknown): MapSpec {
       }
     }
   }
-  if (!Array.isArray(spec.shots) || spec.shots.length === 0 || spec.shots.length > 40) throw new MapSpecError("shots must list 1 to 40 map shots.");
+  // a weekly long video (8-12 minutes) has up to about 150 shots (D-074)
+  if (!Array.isArray(spec.shots) || spec.shots.length === 0 || spec.shots.length > 150) throw new MapSpecError("shots must list 1 to 150 map shots.");
   const seen = new Set<number>();
   for (const s of spec.shots as Record<string, unknown>[]) {
     const where = `shot ${String(s.number)}`;
-    if (!Number.isInteger(s.number) || (s.number as number) < 1 || (s.number as number) > 99 || seen.has(s.number as number)) throw new MapSpecError(`${where}: number must be a unique whole number 1-99`);
+    if (!Number.isInteger(s.number) || (s.number as number) < 1 || (s.number as number) > 300 || seen.has(s.number as number)) throw new MapSpecError(`${where}: number must be a unique whole number 1-300`);
     seen.add(s.number as number);
     if (!isNum(s.seconds, 0.5, 30)) throw new MapSpecError(`${where}: seconds must be 0.5 to 30`);
     if (s.view !== "map" && s.view !== "globe") throw new MapSpecError(`${where}: view must be map or globe`);
@@ -194,7 +195,7 @@ button{font:600 16px system-ui;padding:10px 16px;border-radius:10px;border:0;bac
 
 // ---- draft cut: the whole video put together (maps drawn, other shots as placeholders, subtitles) ----
 
-export type DraftBoard = { requestId: string; topic: string; totalSeconds: number; shots: { number: number; start: number; end: number; media: string; type: string; onScreen: string; prompt: string; narration: string }[] };
+export type DraftBoard = { requestId: string; topic: string; totalSeconds: number; aspect?: "9:16" | "16:9"; format?: string; parent?: string; shots: { number: number; start: number; end: number; media: string; type: string; onScreen: string; prompt: string; narration: string }[] };
 
 export function draftInfo(paths: MapPaths, id: string, lang = "en"): { file: string; bytes: number; savedAt: string } | undefined {
   if (!SPEC_ID.test(id)) return undefined;
@@ -236,7 +237,8 @@ export type DraftAudio = { music?: { id: string }; sfx: { id: string; start: num
 
 export function renderDraftPage(board: DraftBoard, spec: MapSpec | undefined, token: string, saved: ReturnType<typeof draftInfo>, timeline?: DraftVoice, lang = "en", burmese?: DraftBurmese, audio?: DraftAudio): string {
   const my = lang === "my";
-  const data = { board, spec: spec ?? null, timeline: timeline ?? null, music: audio?.music ?? null, sfx: audio?.sfx ?? [], voiceUrl: `/voice/${board.requestId}`, token, saveUrl: `/draft/${board.requestId}`, saveMethod: "POST", lang: my ? "my" : "en", hasBurmese: (burmese?.lines.length ?? 0) > 0, burmeseTitle: my ? burmese?.title ?? "" : "", burmeseLines: my ? burmese?.lines ?? [] : [] };
+  const wide = board.aspect === "16:9";
+  const data = { aspect: wide ? "16:9" : "9:16", board, spec: spec ?? null, timeline: timeline ?? null, music: audio?.music ?? null, sfx: audio?.sfx ?? [], voiceUrl: `/voice/${board.requestId}`, token, saveUrl: `/draft/${board.requestId}`, saveMethod: "POST", lang: my ? "my" : "en", hasBurmese: (burmese?.lines.length ?? 0) > 0, burmeseTitle: my ? burmese?.title ?? "" : "", burmeseLines: my ? burmese?.lines ?? [] : [] };
   const length = timeline?.totalSeconds ?? board.totalSeconds;
   const maps = board.shots.filter((s) => s.media === "map").length;
   const drawn = spec === undefined ? 0 : board.shots.filter((s) => s.media === "map" && spec.shots.some((m) => m.number === s.number)).length;
@@ -247,18 +249,18 @@ export function renderDraftPage(board: DraftBoard, spec: MapSpec | undefined, to
     `Image and clip shots: ${others}, shown as placeholders until Higgsfield is connected.`,
     my ? `Burmese version for Facebook: Burmese subtitles${burmese && burmese.lines.length > 0 ? ` (${burmese.lines.length} lines)` : " (no Burmese lines in the script)"}, no voice until the Burmese voice is connected. No YouTube branding.` : timeline ? `Voice: ${timeline.provider === "windows" ? "free Windows test voice (not the channel voice)" : timeline.provider}, ${timeline.chunks.length} chunks. ${timeline.checks.join(" ")}` : "No voice yet: the narration is shown as subtitles.",
     my ? "" : audio?.music ? `Music: ${audio.music.id}, constant level 10 dB under the voice; ${audio.sfx.length} short sounds.` : "No music: add licensed music to assets/music and the license registry.",
-    length <= 60 ? "Warning: 60 s or shorter. TikTok videos must be over 60 s." : "Length is over 60 s (TikTok rule OK).",
+    wide ? `Long video for YouTube (16:9), ${Math.round(length / 6) / 10} minutes.` : length <= 60 ? "Warning: 60 s or shorter. TikTok videos must be over 60 s." : "Length is over 60 s (TikTok rule OK).",
   ].filter((n) => n !== "").map((n) => `<li>${escape(n)}</li>`).join("");
   const savedLine = saved === undefined ? "No draft saved yet." : `Saved: content/battle-atlas/drafts/${escape(saved.file)} (${(saved.bytes / 1e6).toFixed(1)} MB, ${escape(saved.savedAt.slice(0, 16).replace("T", " "))} UTC).`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><link rel="icon" href="/app-icon.png"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Draft cut · ${escape(board.requestId)}${my ? " · Burmese" : ""}</title><style>
 :root{--bg:#0b1020;--panel:#121a2e;--line:#26304a;--fg:#eef2fb;--muted:#93a0bd;--accent:#7aa7ff;--warn:#f2b84b;color-scheme:dark}
 body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.55 system-ui,"Segoe UI","Myanmar Text",sans-serif;padding:16px}
 main{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start;max-width:1100px;margin:0 auto}
-canvas{height:min(86vh,1100px);max-width:100%;aspect-ratio:9/16;border-radius:10px;background:#ece4d0}
+canvas{${wide ? "width:min(100%,960px);aspect-ratio:16/9" : "height:min(86vh,1100px);max-width:100%;aspect-ratio:9/16"};border-radius:10px;background:#ece4d0}
 #side{flex:1 1 280px;min-width:0;display:grid;gap:12px}a{color:var(--accent)}nav{display:flex;gap:14px;flex-wrap:wrap}
 section{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}.muted{color:var(--muted)}ul{margin:0;padding-left:18px}
 button{font:600 16px system-ui;padding:10px 16px;border-radius:10px;border:0;background:#3f7fd8;color:#fff;cursor:pointer}button:disabled{opacity:.5}
-</style></head><body><main><canvas id="frame" width="1080" height="1920"></canvas><div id="side"><nav><a href="/">Office</a><a href="/studio">Studio</a><a href="/studio/${encodeURIComponent(board.requestId)}">Storyboard</a></nav>
+</style></head><body><main><canvas id="frame" width="${wide ? 1920 : 1080}" height="${wide ? 1080 : 1920}"></canvas><div id="side"><nav><a href="/">Office</a><a href="/studio">Studio</a><a href="/studio/${encodeURIComponent(board.requestId)}">Storyboard</a></nav>
 <section><h1 style="margin:0 0 6px;font-size:22px">Draft cut${my ? " · မြန်မာ (Facebook)" : ""}</h1><p><a href="/draft/${encodeURIComponent(board.requestId)}${my ? "" : "?lang=my"}">${my ? "English version" : "Burmese version"}</a></p><p class="muted">${escape(board.topic)}</p><p class="muted">The whole video put together on this laptop so you can watch the full length. Free. A test draft, not for posting.</p><p id="status">Loading…</p><button id="start" hidden>Make the draft video</button></section>
 <section><ul>${notes}</ul><p class="muted">${savedLine}</p></section></div></main>
 <script type="application/json" id="draft-data">${safeJson(data)}</script><script type="module" src="/draft-cut.js"></script></body></html>`;

@@ -21,8 +21,18 @@ import { moneyFromMicros, parseMicros, promptTokens, reservedMicros } from "./te
 // narration, a shot plan, and the Burmese narration for Facebook. Each owner request runs once, inside the
 // owner's money ceiling. It only writes text files; it never generates media, posts, or uploads.
 
-export const SCRIPT_ROLES = ["historian", "scriptwriter", "shot_planner", "translator"] as const;
+export const SCRIPT_ROLES = ["historian", "scriptwriter", "shot_planner", "clip_editor", "translator"] as const;
 export type ScriptRole = (typeof SCRIPT_ROLES)[number];
+
+// Formats (playbook 2.1 and 3.1, D-074): "short" is one 61-180 s vertical video; "long" is the weekly
+// 8-12 minute YouTube video (16:9, chapters) that the clips for TikTok and Shorts are cut from.
+export type ScriptFormat = "short" | "long";
+export const LONG_SECONDS = { min: 480, max: 720 } as const;
+
+// The roles a request runs, in order. The clip editor only works on long videos.
+export function rolesFor(request: { format?: ScriptFormat }): ScriptRole[] {
+  return SCRIPT_ROLES.filter((role) => role !== "clip_editor" || request.format === "long");
+}
 
 // Caps are well above the word limits: the first live test cut the 320-word fact sheet off at 900 tokens.
 // The ceiling check is per call, so higher caps only reserve more room; the bill is what the reply used.
@@ -30,16 +40,34 @@ export const SCRIPT_ROLE_TOKENS: Record<ScriptRole, number> = {
   historian: 1600,
   scriptwriter: 1600,
   shot_planner: 2600,
+  clip_editor: 1500,
   translator: 4000,
 };
 
+// A long video has about seven times the words of a short one, and the Burmese translation uses far more
+// tokens per word than English.
+export const LONG_ROLE_TOKENS: Record<ScriptRole, number> = {
+  historian: 3200,
+  scriptwriter: 4500,
+  shot_planner: 9000,
+  clip_editor: 1500,
+  translator: 14000,
+};
+
+export function roleTokens(request: { format?: ScriptFormat }, role: ScriptRole): number {
+  return (request.format === "long" ? LONG_ROLE_TOKENS : SCRIPT_ROLE_TOKENS)[role];
+}
+
 // The highest ceiling one request may carry. A larger spend needs a code change the owner sees.
+// A long script reserves about 0.35 USD and usually uses about 0.20 USD (Sonnet prices, D-074).
 export const SCRIPT_MAX_USD = "0.50";
+export const LONG_SCRIPT_MAX_USD = "1.00";
 
 const ROLE_TITLES: Record<ScriptRole, string> = {
   historian: "Fact sheet",
   scriptwriter: "English narration",
   shot_planner: "Shot plan",
+  clip_editor: "Clip plan",
   translator: "Burmese narration",
 };
 
@@ -68,6 +96,7 @@ export type ScriptRequest = {
   maxUsd: string;
   approvedBy: "owner";
   test: boolean;
+  format?: ScriptFormat; // missing means short
 };
 
 export type ScriptLogRecord =
@@ -91,17 +120,24 @@ export function validateScriptRequest(value: unknown): ScriptRequest {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new ScriptDeskError("request must be an object");
   const record = value as Record<string, unknown>;
   const keys = ["requestId", "channelKey", "topic", "facts", "targetSeconds", "maxUsd", "approvedBy", "test"];
-  for (const key of Object.keys(record)) if (!keys.includes(key)) throw new ScriptDeskError(`${key}: is not a known field`);
+  for (const key of Object.keys(record)) if (!keys.includes(key) && key !== "format") throw new ScriptDeskError(`${key}: is not a known field`);
   for (const key of keys) if (!(key in record)) throw new ScriptDeskError(`${key}: is missing`);
+  if (record.format !== undefined && record.format !== "short" && record.format !== "long") throw new ScriptDeskError("format: must be short or long");
+  const long = record.format === "long";
   if (typeof record.requestId !== "string" || !ID.test(record.requestId)) throw new ScriptDeskError("requestId: must be a short lowercase id");
   if (typeof record.channelKey !== "string" || CHANNEL_STYLES[record.channelKey] === undefined) throw new ScriptDeskError("channelKey: no script style for this channel");
   if (typeof record.topic !== "string" || record.topic.trim().length === 0 || record.topic.length > 300 || CONTROL.test(record.topic)) throw new ScriptDeskError("topic: must be 1 to 300 characters");
   if (typeof record.facts !== "string" || record.facts.length > 3000 || CONTROL.test(record.facts)) throw new ScriptDeskError("facts: must be at most 3000 characters");
-  if (typeof record.targetSeconds !== "number" || !Number.isInteger(record.targetSeconds) || record.targetSeconds < 61 || record.targetSeconds > 180) {
+  if (long) {
+    if (typeof record.targetSeconds !== "number" || !Number.isInteger(record.targetSeconds) || record.targetSeconds < LONG_SECONDS.min || record.targetSeconds > LONG_SECONDS.max) {
+      throw new ScriptDeskError(`targetSeconds: a long video runs ${LONG_SECONDS.min} to ${LONG_SECONDS.max} seconds (8 to 12 minutes)`);
+    }
+  } else if (typeof record.targetSeconds !== "number" || !Number.isInteger(record.targetSeconds) || record.targetSeconds < 61 || record.targetSeconds > 180) {
     throw new ScriptDeskError("targetSeconds: must be a whole number from 61 to 180 (short videos are longer than 60 seconds)");
   }
-  if (typeof record.maxUsd !== "string" || !MONEY.test(record.maxUsd) || parseMicros(record.maxUsd) <= 0n || parseMicros(record.maxUsd) > parseMicros(SCRIPT_MAX_USD)) {
-    throw new ScriptDeskError(`maxUsd: must be like 0.10, above 0 and at most ${SCRIPT_MAX_USD}`);
+  const cap = long ? LONG_SCRIPT_MAX_USD : SCRIPT_MAX_USD;
+  if (typeof record.maxUsd !== "string" || !MONEY.test(record.maxUsd) || parseMicros(record.maxUsd) <= 0n || parseMicros(record.maxUsd) > parseMicros(cap)) {
+    throw new ScriptDeskError(`maxUsd: must be like 0.10, above 0 and at most ${cap}`);
   }
   if (record.approvedBy !== "owner") throw new ScriptDeskError("approvedBy: must be owner");
   if (typeof record.test !== "boolean") throw new ScriptDeskError("test: must be true or false");
@@ -114,6 +150,7 @@ export function validateScriptRequest(value: unknown): ScriptRequest {
     maxUsd: record.maxUsd,
     approvedBy: "owner",
     test: record.test,
+    ...(long ? { format: "long" as const } : {}),
   };
 }
 
@@ -138,6 +175,7 @@ export function scriptPrompt(request: ScriptRequest, role: ScriptRole, earlier: 
     `Target length: ${request.targetSeconds} seconds.`,
     ...(lessons === "" ? [] : [lessons]),
   ];
+  if (request.format === "long") return longPrompt(request, role, earlier, head);
   if (role === "historian") {
     return [...head,
       "Task: write the fact sheet the script will rely on. At most 320 words.",
@@ -179,10 +217,88 @@ export function scriptPrompt(request: ScriptRequest, role: ScriptRole, earlier: 
   ].join("\n");
 }
 
+// The weekly long video (playbook 3.1): chapters, a stronger research sheet, and a clip plan for the week's
+// TikTok and Shorts clips (playbook 2.1: one long video gives 5 to 7 clips, posted in story order).
+export const LONG_SYSTEM_NOTE = "This is an 8 to 12 minute YouTube documentary in 16:9, told in chapters. It must have a real narrative arc (setup, rising conflict, turning point, outcome, meaning), clear stakes for each side, and the strategy explained, so it is never generic or template-like.";
+
+function longPrompt(request: ScriptRequest, role: ScriptRole, earlier: ReadonlyMap<ScriptRole, string>, head: string[]): string {
+  const words = narrationWords(request.targetSeconds);
+  const section = (name: ScriptRole): string => earlier.get(name) ?? "(missing)";
+  const top = [...head, LONG_SYSTEM_NOTE];
+  if (role === "historian") {
+    return [...top,
+      "Task: write the research sheet the long script will rely on. At most 700 words.",
+      "Headings, in this order, each on its own line ending with a colon: Who:, When and where:, Background:, Forces:, Commanders:, What happened:, Turning point:, Aftermath:, Why it matters:, Uncertain points:, Sources:.",
+      "Under What happened: give 10 to 16 numbered beats, one sentence each, in time order.",
+      "Under Commanders: one line per leader with their role and one fact about how they fought.",
+      "Under Forces: give troop numbers only when commonly cited, and mark each as traditional or disputed.",
+      "Under Sources: name 3 to 6 real primary or scholarly sources on one line, separated by semicolons. Never invent a source.",
+    ].join("\n");
+  }
+  if (role === "scriptwriter") {
+    return [...top,
+      `Research sheet:\n${section("historian")}`,
+      `Task: write the English narration. The narration lines together are ${words.min} to ${words.max} words so it runs about ${Math.round(request.targetSeconds / 60)} minutes. Count before you answer.`,
+      "Use only facts from the research sheet.",
+      "Headings, in this order: Title:, Hook:, Chapters:, Narration:, Description:, Caption:, Hashtags:.",
+      "Title: at most 70 characters, specific (a place, a number or a name), no clickbait that the video does not pay off.",
+      "Hook: the first 2 narration lines; a number, a contrast or a question, then the stakes.",
+      "Chapters: 5 to 7 lines like 'Chapter 2: The Trap at Salsu | starts at line 18', in order; chapter 1 starts at line 1.",
+      `Narration: numbered lines, one short sentence each (at most 22 words), ${Math.round(request.targetSeconds / 5.5)} to ${Math.round(request.targetSeconds / 4.5)} lines, numbered continuously across chapters. End with what it means and one question for the viewer.`,
+      "Description: 2 to 4 sentences for YouTube that say what the viewer will learn (the chapter times and the sources are added by the software).",
+      "Caption: one sentence. Hashtags: 5 hashtags on one line.",
+    ].join("\n");
+  }
+  if (role === "shot_planner") {
+    return [...top,
+      `English narration:\n${section("scriptwriter")}`,
+      "Task: plan one shot per narration line, in order, for a 16:9 video.",
+      "Write each shot on one line: Shot N | start-end seconds | type | on screen | image or video prompt.",
+      "Type is one of: globe, map zoom, map arrows, portrait card, cinematic clip, paper-cutout animation, chapter card.",
+      "Shot 1 is the globe opening. Each chapter starts with a chapter card shot. Do not use the same shot type more than three times in a row; mix maps, portraits and cinematic shots so the picture keeps changing.",
+      `Times are whole seconds, each shot starts where the previous one ended, and the last shot ends at ${request.targetSeconds} seconds.`,
+      "Follow every channel style rule. Prompts are in English, at most 35 words, and name the era, the place and the culture.",
+    ].join("\n");
+  }
+  if (role === "clip_editor") {
+    return [...top,
+      `English narration:\n${section("scriptwriter")}`,
+      "Task: choose 5 to 7 clips for TikTok and YouTube Shorts, cut from this narration, in story order.",
+      "Each clip is a run of consecutive narration lines that tells one complete small story on its own (setup, tension, payoff) and runs 65 to 90 seconds (about 155 to 215 words). Clips do not overlap.",
+      "Write each clip on one line: Clip N | lines A-B | hook | title | caption.",
+      "Hook: at most 12 words, spoken before line A so a new viewer understands the clip without the rest; a number, a contrast or a question.",
+      "Title: at most 60 characters. Caption: one sentence, no links, no mention of YouTube or 'full video'.",
+    ].join("\n");
+  }
+  return [...top,
+    `English narration:\n${section("scriptwriter")}`,
+    "Task: translate the title, the chapter names and the narration into natural spoken Burmese for a Burmese voice-over on Facebook.",
+    "Headings, in this order: Title:, Chapters:, Narration:, Caption:.",
+    "Keep the same numbered narration lines, one Burmese line for each. Keep numbers and years as digits. Write names the way Burmese history books usually write them; when unsure, keep the English name.",
+    namesPrompt() || `Use these Burmese words: ${BURMESE_TERMS}.`,
+  ].join("\n");
+}
+
 // Fixed Burmese terms, added after the first live test wrote a wrong word for "dynasty".
 export const BURMESE_TERMS = "dynasty = မင်းဆက်; kingdom = နိုင်ငံ; emperor = ဧကရာဇ်; general = ဗိုလ်ချုပ်; army = တပ်မတော်; fortress = ခံတပ်; siege = ဝိုင်းရံတိုက်ခိုက်မှု; river = မြစ်; capital = မြို့တော်";
 
 // Counts the words of the numbered narration lines in the scriptwriter's section.
+// "Clip N | lines A-B | hook | title | caption"
+export type ClipPlan = { number: number; fromLine: number; toLine: number; hook: string; title: string; caption: string };
+const CLIP_LINE = /^\s*Clip\s+(\d+)\s*\|\s*lines?\s+(\d+)\s*[-–]\s*(\d+)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*(.+?)\s*$/i;
+export function parseClipPlan(text: string): ClipPlan[] {
+  const clips: ClipPlan[] = [];
+  for (const line of text.split("\n")) {
+    const m = CLIP_LINE.exec(line);
+    if (m === null) continue;
+    const fromLine = Number(m[2]);
+    const toLine = Number(m[3]);
+    if (toLine < fromLine) continue;
+    clips.push({ number: Number(m[1]), fromLine, toLine, hook: m[4]!.slice(0, 120), title: m[5]!.slice(0, 80), caption: m[6]!.slice(0, 300) });
+  }
+  return clips;
+}
+
 export function narrationWordCount(section: string): number {
   const lines = section.split("\n");
   const start = lines.findIndex((line) => /^Narration:/i.test(line.trim()));
@@ -205,8 +321,14 @@ export function packageChecks(request: ScriptRequest, sections: ReadonlyMap<Scri
   const seconds = Math.round(words / 2.4);
   if (words === 0) checks.push("Narration lines not found.");
   else if (words > Math.round(range.max * 1.1)) checks.push(`Too long: ${words} words, about ${seconds} s against a ${request.targetSeconds} s target.`);
-  else if (seconds <= 60) checks.push(`Too short: ${words} words, about ${seconds} s; TikTok needs more than 60 s.`);
+  else if (request.format === "long" && words < Math.round(range.min * 0.9)) checks.push(`Too short: ${words} words, about ${seconds} s against a ${request.targetSeconds} s target.`);
+  else if (request.format !== "long" && seconds <= 60) checks.push(`Too short: ${words} words, about ${seconds} s; TikTok needs more than 60 s.`);
   else checks.push(`Length OK: ${words} words, about ${seconds} s.`);
+  if (request.format === "long") {
+    const clips = parseClipPlan(sections.get("clip_editor") ?? "");
+    if (clips.length < 5 || clips.length > 7) checks.push(`The clip plan has ${clips.length} clips; a long video gives 5 to 7.`);
+    if (!/^Chapters:/im.test(sections.get("scriptwriter") ?? "")) checks.push("No chapter list.");
+  }
   const englishLines = (sections.get("scriptwriter") ?? "").split("\n").filter((line) => /^\s*\d+[.)]\s/.test(line)).length;
   const burmeseLines = (sections.get("translator") ?? "").split("\n").filter((line) => /^\s*\d+[.)]\s/.test(line)).length;
   if (burmeseLines !== englishLines) checks.push(`Burmese has ${burmeseLines} lines, English has ${englishLines}.`);
@@ -250,7 +372,9 @@ export function requestSpend(records: readonly ScriptLogRecord[], requestId: str
 function mockReply(request: ScriptRequest, role: ScriptRole, prompt: string): string {
   const lines = role === "shot_planner"
     ? ["Shot 1 | 0-3 | globe | MOCK globe | MOCK prompt", "Shot 2 | 3-8 | map arrows | MOCK arrows | MOCK prompt"]
-    : [`MOCK ${ROLE_TITLES[role]} for ${request.topic}`];
+    : role === "clip_editor"
+      ? ["Clip 1 | lines 1-2 | MOCK hook | MOCK title | MOCK caption"]
+      : [`MOCK ${ROLE_TITLES[role]} for ${request.topic}`];
   return JSON.stringify({
     model: ANTHROPIC_MODEL,
     stop_reason: "end_turn",
@@ -284,10 +408,10 @@ export async function runScriptRequest(input: RunInput): Promise<RunResult> {
       const role = SCRIPT_ROLES.find((candidate) => body.messages[0]?.content.includes(roleMarker(candidate))) ?? "historian";
       return { status: 200, body: mockReply(request, role, body.messages[0]?.content ?? "") };
     };
-  for (const role of SCRIPT_ROLES) {
+  for (const role of rolesFor(request)) {
     if (done.has(role)) continue;
     const prompt = `${scriptPrompt(request, role, done, lessonsPrompt(dirname(input.logFile), role))}\n${roleMarker(role)}`;
-    const maxTokens = SCRIPT_ROLE_TOKENS[role];
+    const maxTokens = roleTokens(request, role);
     const reserve = reservedMicros(promptTokens(SYSTEM + prompt), maxTokens);
     if (spent + reserve > ceiling) {
       const reason = `the next role could cost up to ${moneyFromMicros(reserve)} USD and only ${moneyFromMicros(ceiling > spent ? ceiling - spent : 0n)} USD is left of the ${request.maxUsd} USD ceiling`;
@@ -332,11 +456,11 @@ export function renderPackage(request: ScriptRequest, sections: ReadonlyMap<Scri
   const parts = [
     `# ${channel.name}: ${request.topic}`,
     "",
-    `${banner} Mode: ${mode}. Target ${request.targetSeconds} s. Text cost ${spent} USD of ${request.maxUsd} USD.`,
+    `${banner} Mode: ${mode}. ${request.format === "long" ? "Long video (16:9). " : ""}Target ${request.targetSeconds} s. Text cost ${spent} USD of ${request.maxUsd} USD.`,
     "",
     `Checks: ${packageChecks(request, sections).join(" ")}`,
   ];
-  for (const role of SCRIPT_ROLES) {
+  for (const role of rolesFor(request)) {
     parts.push("", `## ${ROLE_TITLES[role]}`, "", sections.get(role) ?? "(missing)");
   }
   return `${parts.join("\n")}\n`;

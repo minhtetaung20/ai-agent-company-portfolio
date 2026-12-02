@@ -21,9 +21,17 @@ import { moneyFromMicros, parseMicros, promptTokens, reservedMicros } from "./te
 
 export const MAP_PLANNER_MAX_USD = "0.05";
 const MAX_TOKENS = 3000;
+// The weekly long video has about seven times the map shots (D-074).
+export const LONG_MAP_PLANNER_MAX_USD = "0.25";
+const LONG_MAX_TOKENS = 16000;
 
 type BoardShot = { number: number; start: number; end: number; media: string; type: string; onScreen: string; prompt: string; narration: string };
-export type Board = { requestId: string; topic: string; shots: BoardShot[] };
+export type Board = { requestId: string; topic: string; shots: (BoardShot & { sourceShot?: number })[]; aspect?: "9:16" | "16:9"; format?: string; parent?: string };
+
+// Where the note under the map sits: bottom centre of the frame.
+function noteSpot(board: { aspect?: string }): [number, number] {
+  return board.aspect === "16:9" ? [960, 800] : [540, 1610];
+}
 
 export type MapPlannerPaths = { studio: string; specs: string; log: string; dataDir: string };
 export function mapPlannerPaths(eventLog: string): MapPlannerPaths {
@@ -51,9 +59,25 @@ export function mapPrompt(board: Board, lessons: string): string {
     '"regions": an object of up to 3 named regions, each {"color": "red" or "blue", "polygons": [[[lon, lat], ...]]} with 6 to 20 points tracing the realm on land (enemy red, the side the story follows blue),',
     '"shots": one entry per map shot above, same numbers, each {"number", "seconds" (the shot length above), "view": "globe" or "map", "tint": [region names], "camera": keys, optional "arrows", "places", "labels", "counter", "stamp"}.',
     "Globe camera keys are [t, lon, lat, radius] with radius 430 (whole Earth) to 6000 (one region). Map camera keys are [t, lon, lat, distance, pitch] with distance 600 (close) to 2600 (wide) and pitch 55 to 85 degrees. t runs from 0 to the shot length; use 2 keys, a slow push in.",
-    'Arrows: {"path": [[lon, lat], 3 to 6 points], "color": "red" or "blue", "width": 18 to 32, "start": s, "end": s, "label": short text}. Places: {"lon", "lat", "kind": "fortress" | "city" | "x", "name": capitals, "color", "start"}. Labels: {"lon", "lat", "text": capitals, "color": "red" | "blue" | "ink" | "river", "size": 28 to 60, "start"}, or {"screen": [540, 1610], "text", "font": "sans", "size": 34} for a note under the map. Counter: {"from", "to", "start", "end", "color", "caption"}. Stamp: {"text", "start", "color", "style": "outline" or "fill"}.',
+    'Arrows: {"path": [[lon, lat], 3 to 6 points], "color": "red" or "blue", "width": 18 to 32, "start": s, "end": s, "label": short text}. Places: {"lon", "lat", "kind": "fortress" | "city" | "x", "name": capitals, "color", "start"}. Labels: {"lon", "lat", "text": capitals, "color": "red" | "blue" | "ink" | "river", "size": 28 to 60, "start"}, or {"screen": ' + JSON.stringify(noteSpot(board)) + ', "text", "font": "sans", "size": 34} for a note under the map. Counter: {"from", "to", "start", "end", "color", "caption"}. Stamp: {"text", "start", "color", "style": "outline" or "fill"}.',
+    board.aspect === "16:9" ? "The video is 16:9 (1920x1080): screen notes go at [960, 800]; keep map content wide rather than tall." : "",
     "Rules: the first shot is a globe that zooms toward the region. Every arrow, place and label must sit inside the camera's view at that moment. Keep labels apart so they do not overlap. Put the on-screen words of each shot on screen. All texts in English capitals, at most 40 characters.",
   ].filter((line) => line !== "").join("\n");
+}
+
+// A clip's spec from its long video's spec: shots renumbered to the clip, notes moved to the vertical frame.
+export function clipSpec(board: Board, parent: MapSpec): MapSpec {
+  const byNumber = new Map(parent.shots.map((s) => [s.number, s]));
+  const shots = board.shots.filter((s) => s.media === "map" && s.sourceShot !== undefined && byNumber.has(s.sourceShot)).map((s) => {
+    const from = byNumber.get(s.sourceShot!)!;
+    const seconds = Math.max(0.5, Math.min(30, Math.round((s.end - s.start) * 10) / 10));
+    const scale = seconds / Math.max(0.5, from.seconds);
+    const json = JSON.parse(JSON.stringify(from)) as Record<string, unknown> & { labels?: { screen?: [number, number] }[]; camera: number[][] };
+    for (const label of json.labels ?? []) if (label.screen !== undefined) label.screen = [540, label.screen[1] >= 700 ? 1610 : Math.round((label.screen[1] * 1920) / 1080)];
+    json.camera = json.camera.map((k) => [Math.round(k[0]! * scale * 100) / 100, ...k.slice(1)]);
+    return { ...json, number: s.number, seconds };
+  });
+  return validateMapSpec({ ...parent, requestId: board.requestId, shots });
 }
 
 // The free fallback: a simple spec from rules.
@@ -63,9 +87,9 @@ export function ruleSpec(board: Board): MapSpec {
     const seconds = Math.max(0.5, Math.min(30, Math.round((s.end - s.start) * 10) / 10));
     const words = s.onScreen.replace(/["“”]/g, "").toUpperCase().slice(0, 40);
     if (i === 0 || /globe/i.test(s.type)) {
-      return { number: s.number, seconds, view: "globe" as const, camera: [[0, 40, 15, 430], [seconds, 124, 39, 3200]], labels: words ? [{ screen: [540, 1610], text: words, font: "sans", size: 40, start: Math.min(1, seconds / 3) }] : [] };
+      return { number: s.number, seconds, view: "globe" as const, camera: [[0, 40, 15, 430], [seconds, 124, 39, 3200]], labels: words ? [{ screen: noteSpot(board), text: words, font: "sans", size: 40, start: Math.min(1, seconds / 3) }] : [] };
     }
-    return { number: s.number, seconds, view: "map" as const, camera: [[0, 123.5, 39.5, 2200, 72], [seconds, 124.5, 39.5, 1700, 64]], labels: words ? [{ screen: [540, 1610], text: words, font: "sans", size: 40, start: 0.4 }] : [] };
+    return { number: s.number, seconds, view: "map" as const, camera: [[0, 123.5, 39.5, 2200, 72], [seconds, 124.5, 39.5, 1700, 64]], labels: words ? [{ screen: noteSpot(board), text: words, font: "sans", size: 40, start: 0.4 }] : [] };
   });
   return validateMapSpec({ requestId: board.requestId, header: { date: "", title: board.topic.split(":")[0]!.toUpperCase().slice(0, 26), sub: "" }, regions: {}, shots });
 }
@@ -120,17 +144,32 @@ export async function planMaps(input: { paths: MapPlannerPaths; id: string; even
     log({ type: "rules", reason: why });
     return { id: input.id, status: "rules", note: `simple map spec by rules (${why})`, costMicros: cost };
   };
+  // A clip uses the long video's own map shots (the same pictures), turned to the vertical frame.
+  if (board.parent !== undefined) {
+    const parentFile = join(input.paths.specs, `${board.parent}.json`);
+    if (!existsSync(parentFile)) return { id: input.id, status: "skipped", note: "the long video has no map spec yet", costMicros: 0 };
+    try {
+      save(clipSpec(board, validateMapSpec(JSON.parse(readFileSync(parentFile, "utf8")))));
+      log({ type: "clip", parent: board.parent });
+      return { id: input.id, status: "made", note: `map spec cut from ${board.parent}`, costMicros: 0 };
+    } catch (error) {
+      return fallback(error instanceof Error ? error.message.slice(0, 160) : "the long video's spec could not be used", 0);
+    }
+  }
   if (!input.live || input.apiKey === undefined || input.apiKey.trim() === "") return fallback("free mode", 0);
   // Paid planning is off until the owner turns it on (data/map-planner-settings.json {"live": true}).
   if (!claudeAllowed(input.paths.dataDir)) return fallback("Claude map planning is not turned on by the owner", 0);
   const user = mapPrompt(board, lessonsPrompt(input.paths.dataDir, "shot_planner"));
-  const reserve = reservedMicros(promptTokens(SYSTEM + user), MAX_TOKENS);
-  if (reserve > parseMicros(MAP_PLANNER_MAX_USD)) return fallback(`the call could cost more than ${MAP_PLANNER_MAX_USD} USD`, 0);
+  const long = board.format === "long";
+  const maxTokens = long ? LONG_MAX_TOKENS : MAX_TOKENS;
+  const capUsd = long ? LONG_MAP_PLANNER_MAX_USD : MAP_PLANNER_MAX_USD;
+  const reserve = reservedMicros(promptTokens(SYSTEM + user), maxTokens);
+  if (reserve > parseMicros(capUsd)) return fallback(`the call could cost more than ${capUsd} USD`, 0);
   const gate = budgetAllows(input.eventLog, input.today, (Number(reserve) / 1_000_000) * yenPerDollar(input.eventLog));
   if (!gate.ok) return fallback(gate.reason, 0);
   let cost = 0;
   try {
-    const result = await requestClaudeMessage({ apiKey: input.apiKey, maxTokens: MAX_TOKENS, system: SYSTEM, user, transport: input.transport ?? platformTransport() });
+    const result = await requestClaudeMessage({ apiKey: input.apiKey, maxTokens, system: SYSTEM, user, transport: input.transport ?? platformTransport() });
     cost = Number(reservedMicros(result.inputTokens, result.outputTokens));
     log({ type: "cost", model: ANTHROPIC_MODEL, micros: cost, inputTokens: result.inputTokens, outputTokens: result.outputTokens });
     const spec = validateMapSpec(parseJson(result.text));
@@ -160,8 +199,16 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Tokyo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   const live = process.env.TEXT_RUN_MODE === "live";
   const key = process.env.CAPY_TEXT_RUN_KEY;
+  // long videos and shorts first, then clips (a clip's maps are cut from its long video's spec)
+  const isClip = (id: string): boolean => {
+    try {
+      return typeof (JSON.parse(readFileSync(join(paths.studio, `${id}.json`), "utf8")) as { parent?: unknown }).parent === "string";
+    } catch {
+      return false;
+    }
+  };
   const ids = process.argv[2] === "plan-all"
-    ? (existsSync(paths.studio) ? readdirSync(paths.studio).filter((n) => n.endsWith(".json")).map((n) => n.slice(0, -5)) : [])
+    ? (existsSync(paths.studio) ? readdirSync(paths.studio).filter((n) => n.endsWith(".json")).map((n) => n.slice(0, -5)).sort((a, b) => Number(isClip(a)) - Number(isClip(b)) || a.localeCompare(b)) : [])
     : process.argv[2] === "plan" && process.argv[3] ? [process.argv[3]] : null;
   if (ids === null) {
     process.stderr.write("usage: map-planner.ts plan <id> | plan-all\n");

@@ -91,7 +91,7 @@ test("a live run sends the key only in the header, spends inside the ceiling, an
       },
     });
     assert.equal(result.status, "done");
-    assert.equal(seen.length, SCRIPT_ROLES.length);
+    assert.equal(seen.length, SCRIPT_ROLES.length - 1, "a short video skips the clip editor");
     // 4 calls × (500 × 2 + 200 × 10) micros = 12,000 micros → 0.02 USD rounded up to the cent.
     assert.equal(result.spent, "0.02");
     assert.ok(result.outputFile!.endsWith("ba-test-001.md"));
@@ -140,7 +140,7 @@ test("the run stops before a call that could pass the ceiling", async () => {
     });
     assert.equal(result.status, "stopped");
     assert.match(result.reason ?? "", /ceiling/);
-    assert.ok(calls < SCRIPT_ROLES.length);
+    assert.ok(calls < SCRIPT_ROLES.length - 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

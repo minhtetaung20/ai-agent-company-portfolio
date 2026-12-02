@@ -3,7 +3,8 @@ import { learnFromChecks } from "./lessons.ts";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { readScriptLog, validateScriptRequest, type ScriptRequest, type ScriptRole } from "./script-desk.ts";
+import { parseClipPlan, readScriptLog, validateScriptRequest, type ClipPlan, type ScriptRequest, type ScriptRole } from "./script-desk.ts";
+import { similarityChecks } from "./similarity.ts";
 
 // The video studio turns a written script package into a storyboard: one card per shot with its time,
 // type, on-screen text, narration line and generation prompt, and how it will be made. For now it runs
@@ -14,6 +15,7 @@ export type ShotMedia = "map" | "image" | "clip";
 
 export type Shot = {
   number: number;
+  sourceShot?: number; // clip boards: the long video's shot this one comes from
   start: number;
   end: number;
   type: string;
@@ -23,9 +25,21 @@ export type Shot = {
   narration: string;
 };
 
+// format: "short" (vertical, one video), "long" (16:9 weekly YouTube video with chapters and a clip plan) or
+// "clip" (a vertical 65-90 s clip cut from a long video, D-074). Missing means short.
+export type BoardFormat = "short" | "long" | "clip";
+export type Aspect = "9:16" | "16:9";
+export type Chapter = { title: string; line: number };
+
 export type Storyboard = {
   requestId: string;
   topic: string;
+  format?: BoardFormat;
+  aspect?: Aspect;
+  chapters?: Chapter[];
+  clips?: ClipPlan[];
+  parent?: string; // clip: the long video it was cut from
+  clip?: { number: number; hook: string; title: string; caption: string; fromLine: number; toLine: number };
   mode: "mock";
   provider: string;
   createdAt: string;
@@ -86,7 +100,22 @@ export function narrationLines(section: string): string[] {
   return out;
 }
 
+// "Chapter 2: The Trap at Salsu | starts at line 18"
+export function parseChapters(section: string): Chapter[] {
+  const out: Chapter[] = [];
+  for (const line of section.split("\n")) {
+    const m = /^\s*Chapter\s+\d+\s*[:.-]\s*(.+?)\s*\|\s*starts?\s+at\s+line\s+(\d+)\s*$/i.exec(line);
+    if (m !== null) out.push({ title: m[1]!.slice(0, 80), line: Number(m[2]) });
+  }
+  return out;
+}
+
+export function boardFormat(board: { format?: BoardFormat }): BoardFormat {
+  return board.format ?? "short";
+}
+
 export function buildStoryboard(request: ScriptRequest, sections: ReadonlyMap<ScriptRole, string>, now: Date, provider = "mock"): Storyboard {
+  if (request.format === "long") return buildLongStoryboard(request, sections, now, provider);
   const plan = parseShotPlan(sections.get("shot_planner") ?? "");
   const lines = narrationLines(sections.get("scriptwriter") ?? "");
   const shots: Shot[] = plan.map((shot, index) => ({ ...shot, narration: lines[index] ?? "" }));
@@ -107,6 +136,91 @@ export function buildStoryboard(request: ScriptRequest, sections: ReadonlyMap<Sc
   if (shots.some((shot) => shot.prompt.length < 10)) checks.push("A shot has no usable prompt.");
   if (checks.length === 0) checks.push("Storyboard OK.");
   return { requestId: request.requestId, topic: request.topic, mode: "mock", provider, createdAt: now.toISOString(), targetSeconds: request.targetSeconds, totalSeconds, shots, counts, checks, creditsUsed: 0 };
+}
+
+function timingChecks(shots: Shot[]): string[] {
+  const checks: string[] = [];
+  for (let i = 1; i < shots.length; i += 1) {
+    if (shots[i]!.start !== shots[i - 1]!.end) checks.push(`Gap or overlap between shot ${shots[i - 1]!.number} and shot ${shots[i]!.number}.`);
+  }
+  if (shots.some((shot) => shot.prompt.length < 10)) checks.push("A shot has no usable prompt.");
+  return checks;
+}
+
+function countMedia(shots: Shot[]): Record<ShotMedia, number> {
+  const counts: Record<ShotMedia, number> = { map: 0, image: 0, clip: 0 };
+  for (const shot of shots) counts[shot.media] += 1;
+  return counts;
+}
+
+// The weekly long video: 16:9, chapters, and the clip plan the clip boards are cut from.
+function buildLongStoryboard(request: ScriptRequest, sections: ReadonlyMap<ScriptRole, string>, now: Date, provider: string): Storyboard {
+  const plan = parseShotPlan(sections.get("shot_planner") ?? "");
+  const lines = narrationLines(sections.get("scriptwriter") ?? "");
+  const shots: Shot[] = plan.map((shot, index) => ({ ...shot, narration: lines[index] ?? "" }));
+  const totalSeconds = shots.length === 0 ? 0 : Math.max(...shots.map((shot) => shot.end));
+  const chapters = parseChapters(sections.get("scriptwriter") ?? "");
+  const clips = parseClipPlan(sections.get("clip_editor") ?? "").filter((c) => c.toLine <= lines.length).slice(0, 7);
+  const checks: string[] = [];
+  if (shots.length === 0) checks.push("No shots could be read from the shot plan.");
+  if (shots.length > 0 && shots.length !== lines.length) checks.push(`${shots.length} shots for ${lines.length} narration lines.`);
+  if (shots.length > 0 && (totalSeconds < 480 || totalSeconds > 720)) checks.push(`Runs ${totalSeconds} s; a long video runs 8 to 12 minutes.`);
+  if (chapters.length < 5) checks.push(`${chapters.length} chapters; a long video has 5 to 7.`);
+  if (clips.length < 5) checks.push(`${clips.length} clips in the clip plan; a long video gives 5 to 7.`);
+  for (let i = 1; i < clips.length; i += 1) if (clips[i]!.fromLine <= clips[i - 1]!.toLine) checks.push(`Clips ${clips[i - 1]!.number} and ${clips[i]!.number} overlap.`);
+  checks.push(...timingChecks(shots));
+  // playbook: never the same shot type more than three times in a row (YouTube "repetitive" rule)
+  for (let i = 3; i < shots.length; i += 1) {
+    const t = shots[i]!.type.toLowerCase();
+    if ([1, 2, 3].every((k) => shots[i - k]!.type.toLowerCase() === t)) {
+      checks.push(`Shots ${shots[i - 3]!.number}-${shots[i]!.number} are all "${shots[i]!.type}": mix the picture.`);
+      break;
+    }
+  }
+  if (checks.length === 0) checks.push("Storyboard OK.");
+  return { requestId: request.requestId, topic: request.topic, format: "long", aspect: "16:9", chapters, clips, mode: "mock", provider, createdAt: now.toISOString(), targetSeconds: request.targetSeconds, totalSeconds, shots, counts: countMedia(shots), checks, creditsUsed: 0 };
+}
+
+// Cuts the clip boards out of a long board (vertical, for TikTok and Shorts). Each clip opens with its hook
+// (a new line, spoken over the picture of the clip's first shot) and then the long video's own lines, so
+// the voice of those lines is reused rather than paid for again.
+export function clipBoards(long: Storyboard, now: Date): Storyboard[] {
+  if (boardFormat(long) !== "long" || long.clips === undefined) return [];
+  return long.clips.map((c) => {
+    const picked = long.shots.filter((s) => s.number >= c.fromLine && s.number <= c.toLine);
+    const first = picked[0];
+    const hookShot: Shot | undefined = first === undefined ? undefined : { ...first, number: 1, start: 0, end: 3, narration: c.hook, onScreen: c.hook.toUpperCase().slice(0, 40) };
+    let t = hookShot?.end ?? 0;
+    const body = picked.map((s, i) => {
+      const length = s.end - s.start;
+      const shot = { ...s, number: i + 2, start: t, end: t + length, sourceShot: s.number };
+      t += length;
+      return shot;
+    });
+    const shots = [...(hookShot ? [{ ...hookShot, sourceShot: first!.number }] : []), ...body] as Shot[];
+    const total = shots.length === 0 ? 0 : shots[shots.length - 1]!.end;
+    const checks: string[] = [];
+    if (total <= 60) checks.push(`Clip ${c.number} runs ${total} s; TikTok needs more than 60 s.`);
+    if (total > 180) checks.push(`Clip ${c.number} runs ${total} s; Shorts take at most 180 s.`);
+    if (checks.length === 0) checks.push("Storyboard OK.");
+    return {
+      requestId: `${long.requestId}-c${c.number}`.slice(0, 60),
+      topic: `${c.title} (${long.topic})`.slice(0, 300),
+      format: "clip" as const,
+      aspect: "9:16" as const,
+      parent: long.requestId,
+      clip: { number: c.number, hook: c.hook, title: c.title, caption: c.caption, fromLine: c.fromLine, toLine: c.toLine },
+      mode: "mock" as const,
+      provider: long.provider,
+      createdAt: now.toISOString(),
+      targetSeconds: total,
+      totalSeconds: total,
+      shots,
+      counts: countMedia(shots),
+      checks,
+      creditsUsed: 0 as const,
+    };
+  });
 }
 
 // ---- providers ----
@@ -168,11 +282,19 @@ export async function mockAll(paths: StudioPaths, now: Date, provider: MediaProv
       lines.push(`${request.requestId}: skipped, no written script yet`);
       continue;
     }
+    if (existsSync(join(paths.output, `${request.requestId}.json`))) continue; // made already
     const board = buildStoryboard(request, sections, now, provider.name);
+    // our own earlier videos: a title or opening too close to one is a "repetitive content" risk (D-074)
+    const similar = similarityChecks(readScriptLog(paths.scriptLog), request.requestId);
+    if (similar.length > 0) board.checks = [...board.checks.filter((c) => c !== "Storyboard OK."), ...similar];
     learnFromChecks(dirname(paths.log), board.checks, request.requestId, now);
     for (const shot of board.shots) await provider.makeShot(shot);
     mkdirSync(paths.output, { recursive: true });
     writeFileSync(join(paths.output, `${request.requestId}.json`), `${JSON.stringify(board, null, 2)}\n`, "utf8");
+    for (const clip of clipBoards(board, now)) {
+      writeFileSync(join(paths.output, `${clip.requestId}.json`), `${JSON.stringify(clip, null, 2)}\n`, "utf8");
+      lines.push(`${clip.requestId}: clip ${clip.clip!.number} of ${request.requestId}, ${clip.shots.length} shots, ${clip.totalSeconds} s`);
+    }
     mkdirSync(dirname(paths.log), { recursive: true });
     appendFileSync(paths.log, `${JSON.stringify({ recordType: "storyboard", requestId: request.requestId, time: now.toISOString(), mode: "mock", shots: board.shots.length, creditsUsed: 0 })}\n`, "utf8");
     lines.push(`${request.requestId}: storyboard, ${board.shots.length} shots (${board.counts.map} map, ${board.counts.image} image, ${board.counts.clip} clip), ${board.totalSeconds} s, 0 credits`);
@@ -234,7 +356,8 @@ function frame(shot: Shot): string {
 
 export function renderStudioList(paths: StudioPaths): string {
   const boards = listStoryboards(paths);
-  const items = boards.map((board) => `<li><a href="/studio/${encodeURIComponent(board.requestId)}">${escape(board.topic)}</a><br><span class="muted">${board.shots.length} shots · ${board.totalSeconds} s · ${board.counts.map} map, ${board.counts.image} image, ${board.counts.clip} clip · ${board.creditsUsed} credits used</span></li>`).join("");
+  const kind = (board: Storyboard): string => board.format === "long" ? "Long video (16:9) · " : board.format === "clip" ? `Clip ${board.clip?.number ?? ""} of ${board.parent ?? ""} · ` : "";
+  const items = boards.map((board) => `<li><a href="/studio/${encodeURIComponent(board.requestId)}">${escape(board.topic)}</a><br><span class="muted">${escape(kind(board))}${board.shots.length} shots · ${board.totalSeconds} s · ${board.counts.map} map, ${board.counts.image} image, ${board.counts.clip} clip · ${board.creditsUsed} credits used</span></li>`).join("");
   return page("Studio", `<header><h1>Video Studio</h1><p class="muted">Storyboards made from written scripts. Mock only: nothing is generated and no credits are used until the owner connects Higgsfield.</p></header><section>${items === "" ? '<p class="muted">No storyboards yet.</p>' : `<ul>${items}</ul>`}</section>`);
 }
 

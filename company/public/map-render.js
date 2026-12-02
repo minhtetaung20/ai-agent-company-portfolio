@@ -3,8 +3,19 @@
 // Free: everything is drawn locally from the textures in assets/maps.
 import * as THREE from "/vendor/three.module.js";
 
-export const W = 1080;
-export const H = 1920;
+// The frame size: vertical 1080x1920 for shorts and clips, 1920x1080 for the weekly long video (D-074).
+// Set once, before anything is drawn, from the page data.
+export let W = 1080;
+export let H = 1920;
+export function setAspect(aspect) {
+  if (aspect === "16:9") {
+    W = 1920;
+    H = 1080;
+  } else {
+    W = 1080;
+    H = 1920;
+  }
+}
 export const FPS = 30;
 const PAPER = [236, 228, 208];
 const SKY = [234, 226, 206];
@@ -645,7 +656,7 @@ export class ShotPainter {
       if (header.sub) o.text(W / 2, 292, header.sub, { font: "sans", size: 34, color: COLORS.grey, stroke: 5, weight: 500 });
     }
     // footer
-    o.text(W / 2, H - 120, "BATTLE ATLAS", { font: "serif", size: 34, color: INK, stroke: 5, alpha: 0.85 });
+    o.text(W > H ? W - 200 : W / 2, W > H ? 70 : H - 120, "BATTLE ATLAS", { font: "serif", size: 34, color: INK, stroke: 5, alpha: 0.85 });
     // fade in / out at the cut
     const dur = shot.seconds;
     const edge = Math.min(clamp01(t / 0.15), clamp01((dur - t) / 0.15));
@@ -1136,6 +1147,7 @@ async function main() {
   const say = (msg) => {
     if (status) status.textContent = msg;
   };
+  setAspect(data.aspect);
   const canvas = document.getElementById("frame");
   canvas.width = W;
   canvas.height = H;

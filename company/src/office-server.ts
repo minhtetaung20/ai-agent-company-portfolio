@@ -95,6 +95,8 @@ import { readStoryboard, renderStoryboardPage, renderStudioList, studioPaths, ty
 import { placeFrom, weatherWatcher, type WeatherFetch } from "./weather.ts";
 import { notifyState, notifyWatcher, type NotifyFetch } from "./notify.ts";
 import { phoneReviewLoop } from "./phone-review.ts";
+import { slotsFor } from "./release-plan.ts";
+import { draftQueue } from "./draft-queue.ts";
 import { backupData, healthChecks, recentErrors, recordError, renderHealthPage } from "./health.ts";
 import { BudgetError, budgetStatus, renderBudgetPage, setMonthlyBudget } from "./budget.ts";
 import { LessonError, setLessonActive } from "./lessons.ts";
@@ -1766,6 +1768,16 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
       send(response, { status: 200, body: JSON.stringify({ wav: readFileSync(file).toString("base64") }), contentType: "application/json" });
       return;
     }
+    // The daily run's draft window goes from one video to the next: the long video, then its clips (D-074).
+    if (request.method === "GET" && url.pathname === "/draft-next") {
+      const next = draftQueue(filePath)[0];
+      if (next === undefined) {
+        send(response, { status: 200, body: officeMessagePage("Every video has its draft. You can close this window.") });
+        return;
+      }
+      send(response, { status: 303, body: officeMessagePage("Next draft."), location: `/draft/${encodeURIComponent(next.id)}?auto=1&then=${next.then}` });
+      return;
+    }
     const previewMatch = /^\/draft\/([a-z0-9][a-z0-9-]{0,59})\/preview$/.exec(url.pathname);
     if (request.method === "POST" && previewMatch !== null) {
       const id = previewMatch[1]!;
@@ -1864,23 +1876,31 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
             recordError(filePath, `assets ${id}`, error, now());
           }
         });
-        // A draft with a voice goes to the owner's review automatically (TikTok, next morning slot).
+        // A draft with a voice goes to the owner's review automatically, on the release plan's slots
+        // (D-074: YouTube long Sunday 23:00, its clips on TikTok daily and three on Shorts, the Burmese long
+        // on Facebook the Wednesday after; a stand-alone short keeps the daily TikTok/Facebook slots).
         await exclusive(() => {
           try {
             if (readTimeline(voicePaths(filePath), id) === undefined) return;
             const dataDir = dirname(filePath);
-            const platform = lang === "my" ? "facebook" : "tiktok";
-            if (reviewViews(dataDir, now()).some((v) => v.requestId === id && v.platform === platform && v.status === "waiting")) return;
             const board = readStoryboard(studioPaths(filePath), id);
+            const format = board?.format ?? "short";
+            const views = reviewViews(dataDir, now());
+            const parentId = format === "clip" ? board?.parent : format === "long" ? id : undefined;
+            const youtubeAt = parentId === undefined ? undefined : views.filter((v) => v.requestId === parentId && v.platform === "youtube").at(-1)?.publishAt;
+            const clipCount = parentId === undefined ? undefined : readStoryboard(studioPaths(filePath), parentId)?.clips?.length;
+            const slots = slotsFor({ format, lang: lang === "my" ? "my" : "en", ...(board?.clip ? { clipNumber: board.clip.number } : {}), ...(youtubeAt ? { youtubeAt } : {}), ...(clipCount ? { clipCount } : {}), now: now(), nextDaily: (h, m) => nextSlot(now(), h, m) });
             const seconds = readTimeline(voicePaths(filePath), id)?.totalSeconds ?? board?.totalSeconds ?? 0;
-            const caption = scriptCaption(dataDir, id, platform);
-            const gate = releaseGate(loadRules(), platform, seconds, caption);
-            if (!gate.ok) {
-              recordError(filePath, `review ${id}`, new Error(`Not sent to review: ${gate.problems.join(" ")}`), now());
-              return;
+            for (const slot of slots) {
+              if (views.some((v) => v.requestId === id && v.platform === slot.platform && v.status === "waiting")) continue;
+              const caption = scriptCaption(dataDir, id, slot.platform);
+              const gate = releaseGate(loadRules(), slot.platform, seconds, caption);
+              if (!gate.ok) {
+                recordError(filePath, `review ${id}`, new Error(`Not sent to review (${slot.platform}): ${gate.problems.join(" ")}`), now());
+                continue;
+              }
+              createPackage(dataDir, { requestId: id, platform: slot.platform, publishAt: slot.publishAt, caption, checks: [...gate.notes, ...(board?.checks ?? []).filter((c) => c !== "Storyboard OK."), ...(readTimeline(voicePaths(filePath), id)?.checks ?? [])] }, now());
             }
-            // playbook 2.2: Battle Atlas TikTok 08:00-13:00, Facebook (Myanmar) 21:30-23:30 Japan time
-            createPackage(dataDir, { requestId: id, platform, publishAt: platform === "facebook" ? nextSlot(now(), 21, 30) : nextSlot(now()), caption, checks: [...gate.notes, ...(readTimeline(voicePaths(filePath), id)?.checks ?? [])] }, now());
           } catch (error) {
             recordError(filePath, `review ${id}`, error, now());
           }

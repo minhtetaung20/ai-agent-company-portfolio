@@ -131,20 +131,20 @@ if ($Unattended) { $draftArgs += "-Quiet" }
 Start-Process powershell.exe -WindowStyle Hidden -ArgumentList $draftArgs
 
 if ($Unattended) {
-  # Wait (awake) until the English and Burmese drafts are saved, a draft fails, or 45 minutes pass.
+  # Wait (awake) until every waiting draft is saved (the weekly long video in English and Burmese and its
+  # clips can take over an hour), a draft fails, or 150 minutes pass.
   $pick = $null
   for ($i = 0; $i -lt 60 -and $null -eq $pick; $i++) {
     if (Test-Path $pickFile) { $pick = (Get-Content $pickFile -Raw).Trim() } else { Start-Sleep -Seconds 2 }
   }
   if ($pick -and $pick -ne "none") {
-    $drafts = Join-Path $repo "content\battle-atlas\drafts"
     $statusFile = Join-Path $repo "company\data\render-status.json"
-    $deadline = $started.AddMinutes(45)
+    $deadline = $started.AddMinutes(150)
     $result = "waiting"
     while ($result -eq "waiting" -and (Get-Date) -lt $deadline) {
-      Start-Sleep -Seconds 20
-      $my = Join-Path $drafts "$pick.my.mp4"
-      if ((Test-Path $my) -and (Get-Item $my).LastWriteTime -gt $started) { $result = "saved" }
+      Start-Sleep -Seconds 30
+      $left = (& node --no-warnings --experimental-strip-types (Join-Path $repo "company\src\draft-queue.ts") count 2>$null | Select-Object -Last 1)
+      if ("$left".Trim() -eq "0") { $result = "saved" }
       elseif (Test-Path $statusFile) {
         try {
           $st = Get-Content $statusFile -Raw | ConvertFrom-Json
@@ -152,10 +152,10 @@ if ($Unattended) {
         } catch { }
       }
     }
-    Write-Host ("Draft " + $pick + ": " + $result)
+    Write-Host ("Drafts from " + $pick + ": " + $result)
     if ($result -ne "saved") { $failed = $true }
   } else {
-    Write-Host "No new storyboard needed a draft video today."
+    Write-Host "No storyboard needed a draft video today."
   }
   if ($failed) { Send-Notice "daily-failed" } else { Send-Notice "daily-done" }
   Remove-Item Env:CAPY_NOTIFY_TOKEN -ErrorAction SilentlyContinue

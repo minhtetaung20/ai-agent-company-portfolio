@@ -203,6 +203,7 @@ export function buildTimeline(requestId: string, provider: string, chunks: (Chun
   const total = Math.round(t * 1000) / 1000;
   const checks = voiceChecks(timed);
   if (total <= 60) checks.push(`The voice runs ${total.toFixed(1)} s: TikTok needs more than 60 s.`);
+  if (total > 900) checks.push(`The voice runs ${(total / 60).toFixed(1)} minutes: longer than a 12-minute video.`);
   return { requestId, provider, createdAt: now.toISOString(), gap: GAP, chunks: timed, shots, totalSeconds: total, checks, creditsUsed: credits };
 }
 
@@ -250,6 +251,63 @@ export function makeVoice(paths: VoicePaths, id: string, provider: VoiceProvider
   return timeline;
 }
 
+// A clip cut from a long video (D-074): only its hook line is spoken new; the long video's own chunks for
+// the clip's lines are copied, so the clip sounds exactly like the long video and costs almost nothing.
+export function makeClipVoice(paths: VoicePaths, id: string, provider: VoiceProvider, now = new Date()): VoiceTimeline {
+  if (!ID.test(id)) throw new VoiceError("Bad id.");
+  const boardFile = join(paths.studio, `${id}.json`);
+  if (!existsSync(boardFile)) throw new VoiceError("No storyboard for that clip.");
+  const board = JSON.parse(readFileSync(boardFile, "utf8")) as { parent?: string; shots: { number: number; narration: string; sourceShot?: number }[] };
+  if (board.parent === undefined || !ID.test(board.parent)) throw new VoiceError("That storyboard is not a clip.");
+  const parent = readTimeline(paths, board.parent);
+  if (parent === undefined) throw new VoiceError("The long video has no voice yet.");
+  if (parent.provider !== provider.name) throw new VoiceError(`The long video's voice is ${parent.provider}; the clip must use the same voice.`);
+  const dir = join(paths.voice, id);
+  mkdirSync(dir, { recursive: true });
+  const hook = board.shots[0];
+  const hookChunks = hook === undefined ? [] : splitLine(hook.narration).map((text, i) => ({ index: i + 1, shot: hook.number, text }));
+  const items = hookChunks.map((c) => ({ text: speakable(c.text), file: join(dir, `chunk-${String(c.index).padStart(3, "0")}.wav`) }));
+  const parts = items.map((it) => ({ text: it.text, file: `${it.file}.part.wav` }));
+  if (parts.length > 0) provider.make(parts);
+  const done: (Chunk & { file: string; duration: number; md5: string })[] = hookChunks.map((c, i) => {
+    const part = parts[i]!.file;
+    if (!existsSync(part)) throw new VoiceError(`Hook chunk ${c.index} was not made.`);
+    const bytes = readFileSync(part);
+    renameSync(part, items[i]!.file);
+    return { ...c, file: items[i]!.file.slice(dir.length + 1), duration: Math.round(wavSeconds(bytes) * 1000) / 1000, md5: createHash("md5").update(bytes).digest("hex") };
+  });
+  for (const shot of board.shots.slice(1)) {
+    for (const pc of parent.chunks.filter((k) => k.shot === shot.sourceShot)) {
+      const index = done.length + 1;
+      const name = `chunk-${String(index).padStart(3, "0")}.wav`;
+      const bytes = readFileSync(join(paths.voice, board.parent, pc.file));
+      writeFileSync(join(dir, name), bytes);
+      done.push({ index, shot: shot.number, text: pc.text, file: name, duration: pc.duration, md5: pc.md5 });
+    }
+  }
+  const timeline = buildTimeline(id, provider.name, done, board.shots.map((s) => s.number), now, provider.credits(hookChunks));
+  writeFileSync(join(dir, "timeline.json"), `${JSON.stringify(timeline, null, 2)}\n`, "utf8");
+  return timeline;
+}
+
+// The daily run makes voices for long videos and shorts first, then for their clips.
+export function voiceOrder(paths: VoicePaths): { id: string; clip: boolean }[] {
+  if (!existsSync(paths.studio)) return [];
+  const out: { id: string; clip: boolean }[] = [];
+  for (const name of readdirSync(paths.studio).filter((n) => n.endsWith(".json"))) {
+    const id = name.slice(0, -5);
+    if (!ID.test(id) || readTimeline(paths, id) !== undefined) continue;
+    let clip = false;
+    try {
+      clip = typeof (JSON.parse(readFileSync(join(paths.studio, name), "utf8")) as { parent?: unknown }).parent === "string";
+    } catch {
+      continue;
+    }
+    out.push({ id, clip });
+  }
+  return out.sort((a, b) => Number(a.clip) - Number(b.clip) || a.id.localeCompare(b.id));
+}
+
 const COMPANY = fileURLToPath(new URL("..", import.meta.url));
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -258,12 +316,12 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
     // every storyboard without a voice yet (the daily run)
     const paths = voicePaths(join(COMPANY, "data", "events.jsonl"));
     const name = id ?? "windows";
-    const ids = existsSync(paths.studio) ? readdirSync(paths.studio).filter((n) => n.endsWith(".json")).map((n) => n.slice(0, -5)).filter((n) => readTimeline(paths, n) === undefined) : [];
+    const ids = voiceOrder(paths);
     if (ids.length === 0) process.stdout.write("voice: nothing new\n");
-    for (const one of ids) {
+    for (const { id: one, clip } of ids) {
       try {
         const provider = name === "windows" ? windowsProvider() : elevenLabsProvider;
-        const t = makeVoice(paths, one, provider);
+        const t = clip ? makeClipVoice(paths, one, provider) : makeVoice(paths, one, provider);
         process.stdout.write(`voice ${one}: ${t.chunks.length} chunks, ${t.totalSeconds.toFixed(1)} s, ${t.provider}. ${t.checks.join(" ")}\n`);
       } catch (error) {
         process.stdout.write(`voice ${one}: not made, ${error instanceof Error ? error.message : "failed"}\n`);

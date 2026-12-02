@@ -40,7 +40,7 @@ test("map specs are checked before anything is drawn", () => {
   bad((s) => { s.shots[0].arrows[0].color = "javascript:x"; }, /colour/);
   bad((s) => { s.shots[0].tint = ["sui"]; }, /unknown region/);
   bad((s) => { s.shots[1].number = 2; }, /unique/);
-  bad((s) => { s.shots = []; }, /1 to 40/);
+  bad((s) => { s.shots = []; }, /1 to 150/);
 });
 
 test("saved clips must be real video bytes and land as shot-NN files", () => {

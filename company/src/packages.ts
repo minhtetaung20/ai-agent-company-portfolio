@@ -29,7 +29,69 @@ function field(text: string, name: string): string {
   return after !== undefined && !/^[A-Za-z]+:/.test(after) && !/^\d+[.)]\s/.test(after) ? after : "";
 }
 
-export function scriptSections(dataDir: string, requestId: string): ScriptSections {
+// Long videos (D-074): the YouTube description, the chapter list and the clip a clip board was cut from.
+type BoardInfo = { format?: string; parent?: string; chapters?: { title: string; line: number }[]; clip?: { title: string; caption: string; hook: string } };
+type TimelineInfo = { shots: { number: number; start: number }[]; chunks: { text: string; start: number; duration: number }[] };
+
+function content(dataDir: string): string {
+  return join(dataDir, "..", "..", "content", "battle-atlas");
+}
+
+export function boardInfo(dataDir: string, id: string): BoardInfo | undefined {
+  if (!/^[a-z0-9][a-z0-9-]{0,59}$/.test(id)) return undefined;
+  try {
+    return JSON.parse(readFileSync(join(content(dataDir), "studio", `${id}.json`), "utf8")) as BoardInfo;
+  } catch {
+    return undefined;
+  }
+}
+
+function timelineInfo(dataDir: string, id: string): TimelineInfo | undefined {
+  try {
+    return JSON.parse(readFileSync(join(content(dataDir), "voice", id, "timeline.json"), "utf8")) as TimelineInfo;
+  } catch {
+    return undefined;
+  }
+}
+
+function clock(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+// YouTube chapters: the first at 0:00, at least three, each at least 10 seconds (YouTube's own rules).
+export function chapterLines(chapters: { title: string; line: number }[], timeline: TimelineInfo | undefined): string[] {
+  if (timeline === undefined || chapters.length < 3) return [];
+  const starts = new Map(timeline.shots.map((s) => [s.number, s.start]));
+  const out: { at: number; title: string }[] = [];
+  for (const c of chapters) {
+    const at = out.length === 0 ? 0 : starts.get(c.line);
+    if (at === undefined) return [];
+    if (out.length > 0 && at - out[out.length - 1]!.at < 10) continue;
+    out.push({ at, title: c.title });
+  }
+  return out.length >= 3 ? out.map((c) => `${clock(c.at)} ${c.title}`) : [];
+}
+
+// Subtitles file for YouTube (playbook 2.3: upload .srt).
+export function srtFrom(timeline: TimelineInfo): string {
+  const t = (x: number): string => {
+    const ms = Math.max(0, Math.round(x * 1000));
+    const h = Math.floor(ms / 3600000);
+    const m = Math.floor((ms % 3600000) / 60000);
+    const sec = Math.floor((ms % 60000) / 1000);
+    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")},${String(ms % 1000).padStart(3, "0")}`;
+  };
+  return timeline.chunks.map((c, i) => `${i + 1}\n${t(c.start)} --> ${t(c.start + c.duration)}\n${c.text}\n`).join("\n");
+}
+
+export function scriptSections(dataDir: string, requestId: string): ScriptSections & { description: string } {
+  // a clip has no script of its own: it uses its long video's
+  const board = boardInfo(dataDir, requestId);
+  if (board?.parent !== undefined && board.parent !== requestId) {
+    const parent = scriptSections(dataDir, board.parent);
+    return { ...parent, title: board.clip?.title ?? parent.title, caption: board.clip?.caption ?? parent.caption, description: "" };
+  }
   const file = join(dataDir, "..", "..", "content", "battle-atlas", "scripts", `${requestId}.md`);
   const text = existsSync(file) ? readFileSync(file, "utf8") : "";
   const en = section(text, "English narration");
@@ -37,7 +99,10 @@ export function scriptSections(dataDir: string, requestId: string): ScriptSectio
   const myLines = my.split("\n").map((l) => /^\s*\d+[.)]\s+(.*)$/.exec(l)?.[1]?.trim() ?? "").filter(Boolean);
   const facts = section(text, "Fact sheet");
   const sources = /Sources?:([\s\S]*?)(\n\n|$)/i.exec(facts)?.[1]?.trim() ?? "";
+  // long scripts: "Description:" runs until the next heading of the narration section
+  const description = /^Description:[ \t]*([\s\S]*?)(?=^\s*(Caption|Hashtags):)/im.exec(en)?.[1]?.trim() ?? "";
   return {
+    description,
     title: field(en, "Title"),
     caption: field(en, "Caption"),
     hashtags: field(en, "Hashtags"),
@@ -72,7 +137,8 @@ const STEPS: Record<string, string[]> = {
   ],
   youtube: [
     "YouTube Studio (ဖုန်း ဒါမှမဟုတ် laptop) ကို ဖွင့်ပြီး FINAL.mp4 ကို upload လုပ်ပါ။",
-    "title.txt နဲ့ description.txt ထဲက စာတွေကို ထည့်ပါ။",
+    "title.txt နဲ့ description.txt ထဲက စာတွေကို ထည့်ပါ (description ထဲမှာ chapter အချိန်တွေ ပါပါတယ်)။",
+    "Subtitles → Upload file → captions.srt ကို ထည့်ပါ (English)။",
     "\"Altered or synthetic content\" ကို info.txt အတိုင်း ရွေးပါ။",
     "Schedule မှာ info.txt ထဲက အချိန်ကို ထည့်ပါ။",
   ],
@@ -102,7 +168,14 @@ export function buildPackage(dataDir: string, view: ReviewView, opts: { realisti
   writeFileSync(join(dir, "caption.txt"), `${view.caption}\n`, "utf8");
   if (view.platform === "youtube" || view.platform === "youtube_shorts") {
     writeFileSync(join(dir, "title.txt"), `${(s.title || view.requestId).slice(0, 100)}\n`, "utf8");
-    writeFileSync(join(dir, "description.txt"), `${[s.caption, s.sources ? `Sources: ${s.sources}` : "", s.hashtags].filter(Boolean).join("\n\n")}\n`, "utf8");
+    const board = boardInfo(dataDir, view.requestId);
+    const timeline = timelineInfo(dataDir, view.requestId);
+    const chapters = view.platform === "youtube" ? chapterLines(board?.chapters ?? [], timeline) : [];
+    // the script's description already lists the chapter titles; with times they become YouTube chapters
+    const intro = (s.description || s.caption).split("\n").filter((l) => !/^\s*Sources?:/i.test(l)).join("\n").trim();
+    const parentTitle = board?.parent !== undefined ? scriptSections(dataDir, board.parent).title : "";
+    writeFileSync(join(dir, "description.txt"), `${[intro, chapters.join("\n"), parentTitle ? `From the full story: ${parentTitle}` : "", s.sources ? `Sources: ${s.sources}` : "", s.hashtags].filter(Boolean).join("\n\n")}\n`, "utf8");
+    if (view.platform === "youtube" && timeline !== undefined) writeFileSync(join(dir, "captions.srt"), srtFrom(timeline), "utf8");
   }
   const info = [
     `Video: ${view.requestId}`,

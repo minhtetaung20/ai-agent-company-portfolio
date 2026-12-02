@@ -5,7 +5,7 @@
 #   nothing (once a day). So no fixed home time is needed.
 #   - Does not wake a sleeping laptop (checks every 30 minutes would drain the battery while you are out).
 #   - Runs only when you are signed in to Windows (the draft video needs your screen session); never as admin.
-#   - Runs at most once a day, on battery too, and is stopped if it takes longer than 2 hours.
+#   - Runs at most once a day, on battery too, and is stopped if it takes longer than 4 hours.
 # -Remove turns it off. -At "10:00" changes when the checks begin.
 param([switch]$Remove, [string]$At = "08:00", [string]$From = "2026-12-05")
 
@@ -41,7 +41,7 @@ $trigger.Repetition = $retry.Repetition
 # Also when you sign in to Windows (the run itself waits for the time window).
 $logon = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
 $triggers = @($trigger, $logon)
-$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 2) -MultipleInstances IgnoreNew
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 4) -MultipleInstances IgnoreNew
 $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
 Register-ScheduledTask -TaskName $name -Action $action -Trigger $triggers -Settings $settings -Principal $principal -Description "AI Agents Company: plans, writes and drafts the day's video, then sends it to Review. Never posts. See docs\DECISIONS.md D-071." -Force | Out-Null
 
