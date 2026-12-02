@@ -9,7 +9,8 @@
 // - Only button presses and replies from the owner's own private chat (the chat id saved by setup-notify.cmd,
 //   checked against both the sender and the chat) are acted on. Everything else is ignored without an answer.
 // - Buttons carry a random 8-character card key, never a file name or id; an unknown key does nothing.
-// - Each Telegram update is handled once (its offset is saved); a decided video cannot be decided again.
+// - Each Telegram update is handled once (its offset is saved). A decided video can be decided again only
+//   after ↩️ Undo (until its posting time, D-073).
 // - Nothing is posted. Video files larger than Telegram's 50 MB bot limit are not sent (text card only).
 // Log: data/phone-review.jsonl (append-only).
 
@@ -21,11 +22,11 @@ import { recordError } from "./health.ts";
 import { readJsonLines } from "./jsonl.ts";
 import { LESSON_AREAS } from "./lessons.ts";
 import { quietNow, readNotifySettings, validToken, type NotifyFetch } from "./notify.ts";
-import { decide, ReviewError, reviewViews, type ReviewView } from "./review.ts";
+import { decide, ReviewError, reviewViews, undoDecision, type ReviewView } from "./review.ts";
 
 type Card = { type: "card"; key: string; reviewId: string; messageId: number; withVideo: boolean; time: string };
 type Pending = { type: "pending"; key: string; area: string; promptId: number; time: string };
-type Done = { type: "done"; key: string; decision: "approved" | "rejected"; time: string };
+type Done = { type: "done"; key: string; decision: "approved" | "rejected" | "undone"; time: string };
 type Offset = { type: "offset"; next: number; time: string };
 type Row = Card | Pending | Done | Offset;
 
@@ -112,6 +113,11 @@ function buttons(key: string): Record<string, unknown> {
   return { inline_keyboard: [[{ text: "✅ Approve", callback_data: `a:${key}` }, { text: "❌ Reject", callback_data: `r:${key}` }]] };
 }
 
+// After a decision: what was decided, and Undo until the posting time (D-073).
+function decidedButtons(key: string, decision: "approved" | "rejected"): Record<string, unknown> {
+  return { inline_keyboard: [[{ text: decision === "approved" ? "✅ Approved" : "❌ Rejected", callback_data: "x" }, { text: "↩️ Undo", callback_data: `u:${key}` }]] };
+}
+
 // Sends a card for every waiting review that has none yet. A review whose phone copy is not there yet waits up
 // to 10 minutes for it (the draft saves it first), then gets a text card.
 export async function sendCards(eventLog: string, bot: Bot, now = new Date()): Promise<number> {
@@ -187,21 +193,41 @@ export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[
     if (typeof update.update_id === "number") next = Math.max(next, update.update_id + 1);
     const all = rows(dataDir);
     const cards = new Map(all.filter((r): r is Card => r.type === "card").map((r) => [r.key, r]));
-    const done = new Set(all.filter((r): r is Done => r.type === "done").map((r) => r.key));
 
     const q = update.callback_query;
     if (q !== undefined) {
       if (String(q.from?.id) !== owner || String(q.message?.chat?.id) !== owner) continue; // not the owner: ignore
       const answer = (text: string) => bot("answerCallbackQuery", { callback_query_id: String(q.id ?? ""), text: text.slice(0, 190) });
-      const match = /^(a|r|ra):([A-Za-z0-9_-]{8})(?::([a-z]{1,12}))?$/.exec(String(q.data ?? ""));
+      const match = /^(a|r|ra|u):([A-Za-z0-9_-]{8})(?::([a-z]{1,12}))?$/.exec(String(q.data ?? ""));
       const card = match ? cards.get(match[2]!) : undefined;
       if (match === null || card === undefined) {
         await answer("ဒီခလုတ် မသုံးနိုင်တော့ပါ။");
         continue;
       }
       const view = reviewViews(dataDir, now).find((v) => v.id === card.reviewId);
-      if (done.has(card.key) || view === undefined || view.status !== "waiting") {
-        await answer("ဒီ video ကို ဆုံးဖြတ်ပြီးသားပါ။");
+      if (view === undefined) {
+        await answer("ဒီ video ကို မတွေ့တော့ပါ။");
+        continue;
+      }
+      if (match[1] === "u") {
+        if (view.status === "waiting") {
+          await answer("စစ်ရန် စောင့်နေပြီးသားပါ။");
+          await bot("editMessageReplyMarkup", { chat_id: owner, message_id: card.messageId, reply_markup: buttons(card.key) });
+          continue;
+        }
+        try {
+          const undone = undoDecision(dataDir, view.id, now);
+          write(dataDir, { type: "done", key: card.key, decision: "undone", time: now.toISOString() });
+          await answer("↩️ ပြန်ဖျက်ပြီးပါပြီ");
+          await bot("editMessageReplyMarkup", { chat_id: owner, message_id: card.messageId, reply_markup: buttons(card.key) });
+          await bot("sendMessage", { chat_id: owner, text: `↩️ ${view.requestId}: ဆုံးဖြတ်ချက်ကို ပြန်ဖျက်ပြီးပါပြီ။ Video အပေါ်က ခလုတ်နဲ့ ပြန်စစ်ပေးပါ။${undone.lessonsOff > 0 ? `\nအဲဒီ Reject ကနေ ထွက်လာတဲ့ lesson ${undone.lessonsOff} ခုကို ပိတ်လိုက်ပါပြီ။` : ""}` });
+        } catch (error) {
+          await answer(error instanceof ReviewError ? error.message.slice(0, 190) : "မလုပ်နိုင်ပါ");
+        }
+        continue;
+      }
+      if (view.status !== "waiting") {
+        await answer("ဒီ video ကို ဆုံးဖြတ်ပြီးသားပါ။ ပြင်ချင်ရင် ↩️ Undo ကို နှိပ်ပါ။");
         continue;
       }
       if (match[1] === "a") {
@@ -214,7 +240,7 @@ export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[
         write(dataDir, { type: "done", key: card.key, decision: "approved", time: now.toISOString() });
         decisions += 1;
         await answer("✅ Approve လုပ်ပြီးပါပြီ");
-        await bot("editMessageReplyMarkup", { chat_id: owner, message_id: card.messageId, reply_markup: { inline_keyboard: [[{ text: "✅ Approved", callback_data: "x" }]] } });
+        await bot("editMessageReplyMarkup", { chat_id: owner, message_id: card.messageId, reply_markup: decidedButtons(card.key, "approved") });
         await bot("sendMessage", { chat_id: owner, text: packageText(view, dataDir) });
       } else if (match[1] === "r") {
         await answer("ဘယ်အပိုင်း မှားလဲ ရွေးပါ");
@@ -244,7 +270,7 @@ export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[
       if (pending === undefined || typeof m.text !== "string") continue; // ordinary messages are not commands
       const card = cards.get(pending.key);
       const view = card ? reviewViews(dataDir, now).find((v) => v.id === card.reviewId) : undefined;
-      if (card === undefined || view === undefined || done.has(card.key) || view.status !== "waiting") {
+      if (card === undefined || view === undefined || view.status !== "waiting") {
         await bot("sendMessage", { chat_id: owner, text: "ဒီ video ကို ဆုံးဖြတ်ပြီးသားပါ။" });
         continue;
       }
@@ -252,7 +278,7 @@ export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[
         const result = decide(dataDir, view.id, "rejected", m.text, [pending.area], now);
         write(dataDir, { type: "done", key: card.key, decision: "rejected", time: now.toISOString() });
         decisions += 1;
-        await bot("editMessageReplyMarkup", { chat_id: owner, message_id: card.messageId, reply_markup: { inline_keyboard: [[{ text: "❌ Rejected", callback_data: "x" }]] } });
+        await bot("editMessageReplyMarkup", { chat_id: owner, message_id: card.messageId, reply_markup: decidedButtons(card.key, "rejected") });
         await bot("sendMessage", { chat_id: owner, text: `❌ Reject မှတ်ပြီးပါပြီ။ ဒီအမှားကို lesson အဖြစ် မှတ်ထားပြီး နောက် video တွေမှာ မဖြစ်အောင် ပြင်ပါမယ်။${result.revision ? `\nScript ပြန်ရေးဖို့ ${result.revision} ကို ထည့်ထားပါတယ်။` : ""}` });
       } catch (error) {
         await bot("sendMessage", { chat_id: owner, text: error instanceof ReviewError ? error.message : "မမှတ်နိုင်ပါ။ Laptop ရဲ့ Review page ကို သုံးပါ။" });

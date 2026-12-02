@@ -5,10 +5,11 @@
 // (playbook section 13). Append-only log: data/reviews.jsonl.
 
 import { readJsonLines } from "./jsonl.ts";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { addLesson, LESSON_AREAS, type LessonArea } from "./lessons.ts";
+import { addLesson, LESSON_AREAS, setLessonActive, type LessonArea } from "./lessons.ts";
+import { readScriptLog } from "./script-desk.ts";
 import { buildPackage, captionFor, scriptSections } from "./packages.ts";
 
 export const PLATFORMS = { tiktok: "TikTok", youtube_shorts: "YouTube Shorts", youtube: "YouTube", facebook: "Facebook" } as const;
@@ -27,9 +28,13 @@ export type ReviewPackage = {
 
 const SCRIPT_AREAS: LessonArea[] = ["script", "facts", "subtitles", "caption", "length", "other"];
 
-export type ReviewDecision = { id: string; decision: "approved" | "rejected"; reason: string; areas: LessonArea[]; time: string };
+// lessons: the lessons this decision created (new ones only); revision: the script request it wrote. Both are
+// taken back by an undo (D-073).
+export type ReviewDecision = { id: string; decision: "approved" | "rejected"; reason: string; areas: LessonArea[]; time: string; lessons?: string[]; revision?: string };
 
-type ReviewRecord = ({ type: "package" } & ReviewPackage) | ({ type: "decision" } & ReviewDecision);
+type ReviewUndo = { id: string; time: string; undid: "approved" | "rejected" };
+
+type ReviewRecord = ({ type: "package" } & ReviewPackage) | ({ type: "decision" } & ReviewDecision) | ({ type: "undo" } & ReviewUndo);
 
 export type ReviewView = ReviewPackage & {
   status: "waiting" | "approved" | "rejected";
@@ -96,12 +101,18 @@ export function reviewViews(dataDir: string, now = new Date()): ReviewView[] {
       const { type: _t, ...pkg } = r;
       const { readyBy, dueBy } = reviewDeadlines(pkg.publishAt);
       views.set(pkg.id, { ...pkg, status: "waiting", dueAt: dueBy, late: Date.parse(pkg.createdAt) > jstToMs(readyBy) });
-    } else {
+    } else if (r.type === "decision") {
       const view = views.get(r.id);
       if (view) {
         const { type: _t, ...decision } = r;
         view.status = decision.decision;
         view.decision = decision;
+      }
+    } else if (r.type === "undo") {
+      const view = views.get(r.id);
+      if (view) {
+        view.status = "waiting";
+        delete view.decision;
       }
     }
   }
@@ -150,16 +161,44 @@ export function decide(dataDir: string, id: string, decision: "approved" | "reje
     if (text.length < 3) throw new ReviewError("Please write why, so the company can fix it.");
     if (picked.length === 0) picked.push("other");
   }
-  append(dataDir, { type: "decision", id, decision, reason: text, areas: decision === "rejected" ? picked : [], time: now.toISOString() });
   let revision: string | undefined;
+  const lessons: string[] = [];
   if (decision === "approved") buildPackage(dataDir, { ...view, status: "approved" });
   if (decision === "rejected") {
-    for (const area of picked) addLesson(dataDir, { source: "owner", area, text, from: id }, now);
+    for (const area of picked) {
+      const lesson = addLesson(dataDir, { source: "owner", area, text, from: id }, now);
+      if (lesson.seen === 1) lessons.push(lesson.id);
+    }
     // A new script is only written when the script itself is at fault. Pictures and voice are fixed by
     // the lessons and the next render, not by paying for a new script.
     if (picked.some((a) => SCRIPT_AREAS.includes(a))) revision = writeRevision(dataDir, view.requestId, text);
   }
+  append(dataDir, { type: "decision", id, decision, reason: text, areas: decision === "rejected" ? picked : [], time: now.toISOString(), ...(lessons.length ? { lessons } : {}), ...(revision ? { revision } : {}) });
   return { view: reviewViews(dataDir, now).find((v) => v.id === id)!, ...(revision ? { revision } : {}) };
+}
+
+// Undo (D-073): puts a decided video back to waiting so it can be decided again, until its posting time.
+// An undone Reject turns off the lessons it created and sets aside its script revision if that has not been
+// written yet (renamed to .undone; a revision already written stays, its cost is already spent).
+export function undoDecision(dataDir: string, id: string, now = new Date()): { view: ReviewView; lessonsOff: number; revisionSetAside: boolean } {
+  const view = reviewViews(dataDir, now).find((v) => v.id === id);
+  if (view === undefined) throw new ReviewError("That review was not found.");
+  if (view.status === "waiting" || view.decision === undefined) throw new ReviewError("That video is already waiting for review.");
+  if (jstToMs(view.publishAt) <= now.getTime()) throw new ReviewError("Its posting time has passed, so it can no longer be undone.");
+  const d = view.decision;
+  let lessonsOff = 0;
+  for (const lesson of d.lessons ?? []) if (setLessonActive(dataDir, lesson, false, now)) lessonsOff += 1;
+  let revisionSetAside = false;
+  if (d.revision !== undefined && /^[a-z0-9][a-z0-9-]{0,59}$/.test(d.revision)) {
+    const file = join(dataDir, "script-requests", `${d.revision}.json`);
+    const written = readScriptLog(join(dataDir, "scripts.jsonl")).some((r) => r.requestId === d.revision);
+    if (existsSync(file) && !written) {
+      renameSync(file, `${file}.undone`);
+      revisionSetAside = true;
+    }
+  }
+  append(dataDir, { type: "undo", id, time: now.toISOString(), undid: d.decision });
+  return { view: reviewViews(dataDir, now).find((v) => v.id === id)!, lessonsOff, revisionSetAside };
 }
 
 // The script request again, under a new id, with the owner's feedback added to the notes.

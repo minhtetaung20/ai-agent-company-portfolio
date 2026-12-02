@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { handleUpdates, makeBot, savedOffset, sendCards, type Bot } from "../src/phone-review.ts";
-import { reviewViews } from "../src/review.ts";
+import { decide, reviewViews, undoDecision } from "../src/review.ts";
+import { readLessons } from "../src/lessons.ts";
+import { renderReviewPage } from "../src/review-page.ts";
 
 const OWNER = "5550001";
 const NOON = new Date("2026-12-03T03:00:00Z"); // 12:00 Japan time
@@ -146,4 +148,55 @@ test("the bot call keeps the token in the address only and survives network erro
   assert.deepEqual(await bot("sendMessage", { text: "boom" }), { ok: false, status: 0, result: null });
   await assert.rejects(bot("send/../x", {}));
   assert.equal(seen[0], `https://api.telegram.org/bot${TOKEN}/sendMessage`);
+});
+
+test("Undo on the phone puts an approved video back to waiting, with the buttons back", async () => {
+  const { dir, data, log } = setup();
+  try {
+    const tg = fakeBot();
+    await sendCards(log, tg.bot, NOON);
+    const key = keyOf(data);
+    await handleUpdates(log, tg.bot, [press(1, `a:${key}`)], NOON);
+    const decided = tg.calls.filter((c) => c.method === "editMessageReplyMarkup").at(-1)!;
+    assert.match(JSON.stringify(decided.payload), new RegExp(`u:${key}`));
+    await handleUpdates(log, tg.bot, [press(2, `u:${key}`)], NOON);
+    assert.equal(reviewViews(data, NOON)[0]!.status, "waiting");
+    const restored = tg.calls.filter((c) => c.method === "editMessageReplyMarkup").at(-1)!;
+    assert.match(JSON.stringify(restored.payload), new RegExp(`a:${key}`));
+    // decided again, this time Reject
+    await handleUpdates(log, tg.bot, [press(3, `r:${key}`), press(4, `ra:${key}:visuals`)], NOON);
+    const prompt = readFileSync(join(data, "phone-review.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { type: string; promptId?: number }).filter((r) => r.type === "pending").at(-1)!;
+    const reply = { update_id: 5, message: { from: { id: Number(OWNER) }, chat: { id: Number(OWNER), type: "private" }, text: "Maps are too dark", reply_to_message: { message_id: prompt.promptId } } };
+    assert.equal(await handleUpdates(log, tg.bot, [reply], NOON), 1);
+    assert.equal(reviewViews(data, NOON)[0]!.status, "rejected");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("undoing a Reject turns off its new lessons and sets aside an unwritten script revision", () => {
+  const { dir, data } = setup();
+  try {
+    mkdirSync(join(data, "script-requests"), { recursive: true });
+    writeFileSync(join(data, "script-requests", "ba-x.json"), JSON.stringify({ requestId: "ba-x", facts: "f" }));
+    const result = decide(data, "ba-x-tiktok-1", "rejected", "The hook is too slow", ["script"], NOON);
+    assert.equal(result.revision, "ba-x-r1");
+    assert.equal(readLessons(data).filter((l) => l.active).length, 1);
+    const undone = undoDecision(data, "ba-x-tiktok-1", NOON);
+    assert.equal(undone.view.status, "waiting");
+    assert.equal(undone.lessonsOff, 1);
+    assert.equal(undone.revisionSetAside, true);
+    assert.equal(readLessons(data).filter((l) => l.active).length, 0);
+    assert.ok(existsSync(join(data, "script-requests", "ba-x-r1.json.undone")));
+    assert.ok(!existsSync(join(data, "script-requests", "ba-x-r1.json")));
+    assert.throws(() => undoDecision(data, "ba-x-tiktok-1", NOON), /already waiting/);
+    // after the posting time it can no longer be undone
+    decide(data, "ba-x-tiktok-1", "approved", "", [], NOON);
+    assert.throws(() => undoDecision(data, "ba-x-tiktok-1", new Date("2026-12-05T01:00:00Z")), /posting time has passed/);
+    // the laptop page shows Undo only before the posting time
+    assert.match(renderReviewPage(data, "tok", "", NOON), /value="undo"/);
+    assert.doesNotMatch(renderReviewPage(data, "tok", "", new Date("2026-12-05T01:00:00Z")), /value="undo"/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

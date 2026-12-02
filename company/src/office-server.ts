@@ -98,7 +98,7 @@ import { phoneReviewLoop } from "./phone-review.ts";
 import { backupData, healthChecks, recentErrors, recordError, renderHealthPage } from "./health.ts";
 import { BudgetError, budgetStatus, renderBudgetPage, setMonthlyBudget } from "./budget.ts";
 import { LessonError, setLessonActive } from "./lessons.ts";
-import { ReviewError, createPackage, decide, nextSlot, reviewSummary, reviewViews, scriptCaption, videoFile } from "./review.ts";
+import { ReviewError, createPackage, decide, nextSlot, undoDecision, reviewSummary, reviewViews, scriptCaption, videoFile } from "./review.ts";
 import { renderLessonsPage, renderReviewPage } from "./review-page.ts";
 import { loadRules, releaseGate } from "./rules.ts";
 import { readTimeline, voicePaths } from "./voice.ts";
@@ -1485,7 +1485,7 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
       return form;
     };
     if (request.method === "GET" && url.pathname === "/review") {
-      const notes: Record<string, string> = { sent: "Sent. It is waiting for your review.", approved: "Approved.", rejected: "Rejected. The reason was saved as a lesson and a fix request was made." };
+      const notes: Record<string, string> = { sent: "Sent. It is waiting for your review.", approved: "Approved.", rejected: "Rejected. The reason was saved as a lesson and a fix request was made.", undone: "Undone. The video is waiting for your review again." };
       const message = notes[url.searchParams.get("done") ?? ""] ?? "";
       send(response, await exclusive(() => ({ status: 200, body: renderReviewPage(dataDir, issueReviewToken(), message, now()) })));
       return;
@@ -1527,8 +1527,18 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
       const form = await readForm();
       if (form === null) return;
       const choice = form.get("decision");
-      if (choice !== "approve" && choice !== "reject") {
+      if (choice !== "approve" && choice !== "reject" && choice !== "undo") {
         send(response, { status: 400, body: officeMessagePage(NOT_RECORDED, "error") });
+        return;
+      }
+      if (choice === "undo") {
+        try {
+          await exclusive(() => undoDecision(dataDir, reviewDecision[1]!, now()));
+        } catch (error) {
+          send(response, { status: 400, body: officeMessagePage(error instanceof ReviewError ? error.message : NOT_RECORDED, "error") });
+          return;
+        }
+        send(response, { status: 303, body: officeMessagePage("Saved."), location: "/review?done=undone" });
         return;
       }
       try {

@@ -3,7 +3,7 @@
 import { existsSync, readdirSync } from "node:fs";
 
 import { LESSON_AREAS, readLessons, type Lesson } from "./lessons.ts";
-import { PLATFORMS, draftsDir, reviewViews, type ReviewView } from "./review.ts";
+import { PLATFORMS, draftsDir, jstToMs, reviewViews, type ReviewView } from "./review.ts";
 
 function escape(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -54,13 +54,17 @@ function waitingCard(v: ReviewView, token: string): string {
 <button class="reject" name="decision" value="reject" type="submit">Reject</button></div></details></form></div></article>`;
 }
 
-function decidedRow(v: ReviewView): string {
+function decidedRow(v: ReviewView, token: string, now: Date): string {
   const d = v.decision;
   const base = `/package/${encodeURIComponent(v.id)}`;
   const files = v.status === "approved"
     ? `<br><a href="${base}/FINAL.mp4">video</a> · <a href="${base}/caption.txt">caption</a>${v.platform.startsWith("youtube") ? ` · <a href="${base}/title.txt">title</a> · <a href="${base}/description.txt">description</a>` : ""} · <a href="${base}/info.txt">info</a> · <a href="${base}/post-steps-my.txt">တင်နည်း</a>`
     : "";
-  return `<tr><td>${escape(v.publishAt.replace("T", " "))}</td><td>${escape(PLATFORMS[v.platform])}</td><td>${escape(v.requestId)}</td><td class="${v.status === "approved" ? "ok" : "bad"}">${v.status === "approved" ? "Approved" : "Rejected"}${files}</td><td>${escape(d?.reason ?? "")}</td></tr>`;
+  // Undo until the posting time (D-073)
+  const undo = jstToMs(v.publishAt) > now.getTime()
+    ? `<form method="post" action="/review/${encodeURIComponent(v.id)}" style="margin-top:6px"><input type="hidden" name="csrfToken" value="${escape(token)}"><button name="decision" value="undo" type="submit">↩ Undo</button></form>`
+    : "";
+  return `<tr><td>${escape(v.publishAt.replace("T", " "))}</td><td>${escape(PLATFORMS[v.platform])}</td><td>${escape(v.requestId)}</td><td class="${v.status === "approved" ? "ok" : "bad"}">${v.status === "approved" ? "Approved" : "Rejected"}${files}${undo}</td><td>${escape(d?.reason ?? "")}</td></tr>`;
 }
 
 export function renderReviewPage(dataDir: string, token: string, message = "", now = new Date()): string {
@@ -84,7 +88,7 @@ ${message ? `<section class="ok">${escape(message)}</section>` : ""}
 <section><h2>Waiting for you: ${waiting.length}</h2>${waiting.length === 0 ? '<p class="muted">Nothing to review.</p>' : ""}</section>
 ${waiting.map((v) => waitingCard(v, token)).join("")}
 <section><h2>Send a draft to review</h2>${send}</section>
-<section><h2>Decided</h2>${decided.length === 0 ? '<p class="muted">Nothing yet.</p>' : `<table><thead><tr><th>Post at</th><th>Platform</th><th>Video</th><th>Decision</th><th>Reason</th></tr></thead><tbody>${decided.map(decidedRow).join("")}</tbody></table>`}</section>`);
+<section><h2>Decided</h2>${decided.length === 0 ? '<p class="muted">Nothing yet.</p>' : `<table><thead><tr><th>Post at</th><th>Platform</th><th>Video</th><th>Decision</th><th>Reason</th></tr></thead><tbody>${decided.map((v) => decidedRow(v, token, now)).join("")}</tbody></table>`}</section>`);
 }
 
 function lessonRow(l: Lesson, token: string): string {
