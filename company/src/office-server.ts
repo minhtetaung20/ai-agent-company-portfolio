@@ -114,7 +114,7 @@ import { renderAnalyticsPage } from "./analytics-page.ts";
 import { InboxError, addComments, decideReply, inboxItems } from "./inbox.ts";
 import { renderInboxPage } from "./inbox-page.ts";
 import { DRAFT_SCRIPT, MapSpecError, PREVIEW_BODY_LIMIT, RENDER_BODY_LIMIT, RENDER_SCRIPT, THUMB_BODY_LIMIT, saveThumbnail, assetFile, draftInfo, recordRenderStatus, listRenders, mapPaths, readMapSpec, renderDraftPage, renderMapPage, saveDraft, savePreview, saveRender, type DraftBoard } from "./map-render.ts";
-import { talkToChief } from "./chief.ts";
+import { talkToChief, type ChiefTurn } from "./chief.ts";
 import { renderChiefPage } from "./chief-page.ts";
 import { MoneyError, addMoney, moneySummary, renderMoneyPage, type MoneySummary } from "./money.ts";
 import { SubscriptionError, changeSubscription, startSubscription, stopSubscription } from "./subscriptions.ts";
@@ -389,7 +389,13 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
     notify: notifyState(dirname(filePath), env.CAPY_NOTIFY_TOKEN),
   });
   const notices = notifyWatcher(filePath, env.CAPY_NOTIFY_TOKEN, options.notifyFetch, now);
-  const phoneReview = phoneReviewLoop(filePath, env.CAPY_NOTIFY_TOKEN, options.notifyFetch, now, { apiKey: liveKey(env) });
+  // The phone can talk to the Chief (D-079): the same conversation as the Chief page, with changes held for ✅.
+  const askChief = async (message: string, at: Date): Promise<ChiefTurn> => {
+    const key = liveKey(env);
+    if (key === undefined) return { ok: false, reason: "off", results: [], held: [] };
+    return talkToChief({ eventLog: filePath, message, context: companyContext(), today: ownerToday(at), now, live: true, apiKey: key, holdActions: true });
+  };
+  const phoneReview = phoneReviewLoop(filePath, env.CAPY_NOTIFY_TOKEN, options.notifyFetch, now, { ...(liveKey(env) !== undefined ? { apiKey: liveKey(env)! } : {}), askChief });
   const tokens = new Map<string, StoredToken>();
   const chiefTokens = new Map<string, number>();
   const budgetTokens = new Map<string, number>();

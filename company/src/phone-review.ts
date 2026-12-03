@@ -26,6 +26,7 @@ import { decide, msToJst, ReviewError, reviewViews, undoDecision, type ReviewVie
 import { confirmRenewal, nextRenewal, stopSubscription, subscriptions } from "./subscriptions.ts";
 import { applyMoneyChoice, handleMoneyText, handleReceiptPhoto, type FileGet, type PhotoMessage } from "./phone-money.ts";
 import type { AnthropicTransport } from "./anthropic-text.ts";
+import { applyChiefChoice, handleChiefText, type AskChief } from "./phone-chief.ts";
 
 type Card = { type: "card"; key: string; reviewId: string; messageId: number; withVideo: boolean; time: string };
 type Pending = { type: "pending"; key: string; area: string; promptId: number; time: string };
@@ -208,7 +209,7 @@ type Update = {
 
 // Money from the phone (D-076): reading receipt pictures needs the file download and, for the paid reading,
 // the live text key. Both are optional; without them only typed money lines work.
-export type MoneyTools = { getFile?: FileGet; apiKey?: string; transport?: AnthropicTransport };
+export type MoneyTools = { getFile?: FileGet; apiKey?: string; transport?: AnthropicTransport; askChief?: AskChief };
 
 function packageText(view: ReviewView, dataDir: string): string {
   const dir = join(dataDir, "..", "..", "content", "battle-atlas", "packages", view.id);
@@ -266,6 +267,18 @@ export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[
     if (q !== undefined) {
       if (String(q.from?.id) !== owner || String(q.message?.chat?.id) !== owner) continue; // not the owner: ignore
       const answer = (text: string) => bot("answerCallbackQuery", { callback_query_id: String(q.id ?? ""), text: text.slice(0, 190) });
+      const chiefMatch = /^c:([0-9a-f]{8}):(ok|no)$/.exec(String(q.data ?? ""));
+      if (chiefMatch !== null) {
+        try {
+          const result = await applyChiefChoice(eventLog, chiefMatch[1]!, chiefMatch[2] as "ok" | "no", now);
+          await answer(result.text);
+          const messageId = Number(q.message?.message_id);
+          if (result.label !== "" && Number.isInteger(messageId)) await bot("editMessageReplyMarkup", { chat_id: owner, message_id: messageId, reply_markup: { inline_keyboard: [[{ text: result.label, callback_data: "x" }]] } });
+        } catch (error) {
+          await answer(error instanceof Error ? `မလုပ်နိုင်ပါ: ${error.message}`.slice(0, 190) : "မလုပ်နိုင်ပါ");
+        }
+        continue;
+      }
       const moneyMatch = /^m:([0-9a-f]{8}):(one|plan|inc|no)$/.exec(String(q.data ?? ""));
       if (moneyMatch !== null) {
         try {
@@ -378,7 +391,11 @@ export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[
       if (pending === undefined) {
         // Not a reject reason: a money line, a receipt picture, or an ordinary message (ignored).
         try {
-          if (typeof m.text === "string") await handleMoneyText(eventLog, bot, owner, m.text, now);
+          if (typeof m.text === "string") {
+            const handled = await handleMoneyText(eventLog, bot, owner, m.text, now);
+            // anything else goes to the Chief (D-079); commands like /start are not
+            if (!handled && money.askChief !== undefined && m.text.trim() !== "" && !m.text.trim().startsWith("/")) await handleChiefText(eventLog, bot, owner, m.text, money.askChief, now);
+          }
           else if (m.photo !== undefined || m.document !== undefined) {
             await handleReceiptPhoto(eventLog, bot, money.getFile ?? (async () => null), owner, m, { now, ...(money.apiKey !== undefined ? { apiKey: money.apiKey } : {}), ...(money.transport !== undefined ? { transport: money.transport } : {}) });
           }
@@ -417,11 +434,11 @@ export function savedOffset(dataDir: string): number {
 
 // Runs inside the office: long-polls Telegram for button presses (about one call every 25 seconds) and sends
 // cards for new reviews every minute. Stops with the office.
-export function phoneReviewLoop(eventLog: string, token: string | undefined, fetchImpl: NotifyFetch | undefined, now: () => Date, extra: { apiKey?: string } = {}): { stop: () => void } {
+export function phoneReviewLoop(eventLog: string, token: string | undefined, fetchImpl: NotifyFetch | undefined, now: () => Date, extra: { apiKey?: string; askChief?: AskChief } = {}): { stop: () => void } {
   const dataDir = dirname(eventLog);
   if (readNotifySettings(dataDir) === null || !validToken(token) || fetchImpl === undefined) return { stop: () => undefined };
   const bot = makeBot(token, fetchImpl);
-  const money: MoneyTools = { getFile: makeFileGet(token, fetchImpl), ...(extra.apiKey !== undefined ? { apiKey: extra.apiKey } : {}) };
+  const money: MoneyTools = { getFile: makeFileGet(token, fetchImpl), ...(extra.apiKey !== undefined ? { apiKey: extra.apiKey } : {}), ...(extra.askChief !== undefined ? { askChief: extra.askChief } : {}) };
   let running = true;
   const controller = new AbortController();
   const cardTimer = setInterval(() => {

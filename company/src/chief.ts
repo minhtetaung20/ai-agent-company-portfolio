@@ -88,7 +88,7 @@ const CHIEF_SYSTEM = [
 ].join(" ");
 
 const MANAGER_ACTIONS: Record<Floor, string> = {
-  scripts: `{"type":"queue_topic","topic":string (1-300 chars),"facts":string (owner notes, may be empty),"targetSeconds":number 61-180}`,
+  scripts: `{"type":"queue_topic","topic":string (1-300 chars),"facts":string (owner notes, may be empty),"format":"long"|"short" (Battle Atlas works long-video first: use "long" unless the owner asks for a short),"targetSeconds":number (long: 480-720, normally 600; short: 61-180)}`,
   studio: `{"type":"make_storyboards"}`,
   posting: `{"type":"plan_post","channel":"battle-atlas"|"capy-builds","platform":"tiktok"|"youtube_shorts"|"youtube"|"facebook","date":"YYYY-MM-DD","title":string,"language":"en"|"my","subtitles":"en"|"my"|"none"} | {"type":"mark_post","postId":string,"state":"ready"|"posted"|"skipped","note":string?} | {"type":"record_metrics","postId":string,"views":number,"likes":number,"comments":number,"shares":number,"saves":number,"averageWatchSeconds":number,"fullWatchPercent":number,"newFollowers":number}`,
   analytics: `{"type":"report"}`,
@@ -148,11 +148,11 @@ export async function runAction(eventLog: string, floor: Floor, action: Record<s
       const paths = dailyPaths(eventLog);
       const { topics } = readQueue(paths);
       const topicId = `${String(action.topic ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "topic"}-${topics.length + 1}`;
-      const topic = validateTopic({ topicId, channelKey: "battle-atlas", topic: action.topic, facts: typeof action.facts === "string" ? action.facts : "", targetSeconds: action.targetSeconds, approvedBy: "owner" });
+      const topic = validateTopic({ topicId, channelKey: "battle-atlas", topic: action.topic, facts: typeof action.facts === "string" ? action.facts : "", targetSeconds: action.targetSeconds, approvedBy: "owner", ...(action.format === "long" ? { format: "long" } : {}) });
       const raw = existsSync(paths.topics) ? (JSON.parse(readFileSync(paths.topics, "utf8")) as unknown[]) : [];
       raw.push(topic);
       writeFileSync(paths.topics, `${JSON.stringify(raw, null, 2)}\n`, "utf8");
-      return { ok: true, result: `queued "${topic.topic}" (${topic.targetSeconds} s)` };
+      return { ok: true, result: `queued "${topic.topic}" (${topic.format === "long" ? "long video, " : ""}${topic.targetSeconds} s)` };
     }
     if (floor === "studio" && type === "make_storyboards") {
       const lines = await mockAll(studioPaths(eventLog), now);
@@ -205,15 +205,24 @@ export type ChiefInput = {
   live: boolean;
   apiKey?: string;
   transport?: AnthropicTransport;
+  // From the phone (D-079): actions that change records are not run but handed back, so the owner confirms
+  // each one with a button. Reports and summaries still run.
+  holdActions?: boolean;
 };
+
+export const CHANGING_ACTIONS = new Set(["queue_topic", "plan_post", "mark_post", "record_metrics", "record_income", "record_expense"]);
+export type HeldAction = { floor: Floor; action: Record<string, unknown> };
+export type ChiefTurn = { ok: boolean; reason?: string; reply?: string; results: string[]; held: HeldAction[] };
 
 const CHIEF_TOKENS = 900;
 const MANAGER_TOKENS = 700;
 
-export async function talkToChief(input: ChiefInput): Promise<{ ok: boolean; reason?: string }> {
+export async function talkToChief(input: ChiefInput): Promise<ChiefTurn> {
   const now = input.now ?? ((): Date => new Date());
   const text = input.message.trim().slice(0, 2000);
-  if (text.length === 0) return { ok: false, reason: "empty message" };
+  if (text.length === 0) return { ok: false, reason: "empty message", results: [], held: [] };
+  const results: string[] = [];
+  const held: HeldAction[] = [];
   const id = randomUUID();
   write(input.eventLog, { type: "owner", id, time: now().toISOString(), text });
   const cap = parseMicros(chiefCapUsd(input.eventLog));
@@ -263,7 +272,7 @@ export async function talkToChief(input: ChiefInput): Promise<{ ok: boolean; rea
     if (chiefText === null) {
       const reason = input.live ? "limit" : "mock";
       write(input.eventLog, { type: "chief", id: randomUUID(), replyTo: id, time: now().toISOString(), text: input.live ? "ဒီနေ့အတွက် Chief နဲ့ စကားပြောခွင့် limit ပြည့်သွားပြီ။ မနက်ဖြန် ပြန်ပြောလို့ရမယ်။" : "(mock) Chief is not connected to Claude in this mode.", delegations: [], mode: input.live ? "live" : "mock" });
-      return { ok: false, reason };
+      return { ok: false, reason, ...(input.live ? { reply: "ဒီနေ့အတွက် Chief နဲ့ စကားပြောခွင့် limit ပြည့်သွားပြီ။ မနက်ဖြန် ပြန်ပြောလို့ရမယ်။" } : {}), results, held };
     }
     const parsed = parseJson(chiefText);
     const reply = typeof parsed?.reply === "string" ? parsed.reply : chiefText;
@@ -279,14 +288,20 @@ export async function talkToChief(input: ChiefInput): Promise<{ ok: boolean; rea
       write(input.eventLog, { type: "manager", replyTo: id, time: now().toISOString(), floor: delegation.floor, task: delegation.task, text: note });
       const actions = (Array.isArray(plan?.actions) ? plan!.actions : []).filter((a): a is Record<string, unknown> => typeof a === "object" && a !== null).slice(0, 5);
       for (const action of actions) {
+        if (input.holdActions === true && CHANGING_ACTIONS.has(String(action.type ?? ""))) {
+          held.push({ floor: delegation.floor, action });
+          write(input.eventLog, { type: "action", replyTo: id, time: now().toISOString(), floor: delegation.floor, staff: FLOOR_PEOPLE[delegation.floor].staff, action: String(action.type ?? "?"), ok: true, result: "waiting for the owner's ✅ on the phone" });
+          continue;
+        }
         const done = await runAction(input.eventLog, delegation.floor, action, input.today, now());
+        results.push(done.result);
         write(input.eventLog, { type: "action", replyTo: id, time: now().toISOString(), floor: delegation.floor, staff: FLOOR_PEOPLE[delegation.floor].staff, action: String(action.type ?? "?"), ok: done.ok, result: done.result });
       }
     }
-    return { ok: true };
+    return { ok: true, reply, results, held };
   } catch (error) {
     write(input.eventLog, { type: "stopped", replyTo: id, time: now().toISOString(), reason: error instanceof Error ? error.message.slice(0, 200) : "the call failed" });
-    return { ok: false, reason: "failed" };
+    return { ok: false, reason: "failed", results, held };
   } finally {
     if (calls > 0) write(input.eventLog, { type: "cost", replyTo: id, time: now().toISOString(), micros, calls });
   }
