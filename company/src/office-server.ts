@@ -93,7 +93,7 @@ import { renderScriptList, renderScriptPackage, scriptPaths } from "./script-pag
 import { renderTodayPage, todaySummary, type TodaySummary } from "./today.ts";
 import { readStoryboard, renderStoryboardPage, renderStudioList, studioPaths, type MapStatus } from "./video-studio.ts";
 import { placeFrom, weatherWatcher, type WeatherFetch } from "./weather.ts";
-import { notifyState, notifyWatcher, type NotifyFetch } from "./notify.ts";
+import { notifyState, notifyWatcher, queueNotice, type NotifyFetch } from "./notify.ts";
 import { phoneReviewLoop } from "./phone-review.ts";
 import { slotsFor } from "./release-plan.ts";
 import { renderPolicyPage } from "./policy-watch.ts";
@@ -1968,6 +1968,9 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
               const gate = releaseGate(loadRules(), slot.platform, seconds, caption);
               if (!gate.ok) {
                 recordError(filePath, `review ${id}`, new Error(`Not sent to review (${slot.platform}): ${gate.problems.join(" ")}`), now());
+                // Not silent (D-077): the owner hears which video was held back and why.
+                const mmss = `${Math.floor(seconds / 60)}:${String(Math.round(seconds % 60)).padStart(2, "0")}`;
+                queueNotice(dataDir, "review_blocked", `blocked:${id}:${slot.platform}`, `🚫 ${id} (${slot.platform}) ကို Review မပို့ရသေးပါ — rule မကိုက်လို့ပါ (အရှည် ${mmss})။\n${gate.problems.join("\n")}\nOffice app → Health မှာ ကြည့်ပါ၊ ဒါမှမဟုတ် Claude ကို ပြင်ခိုင်းပါ။`, now());
                 continue;
               }
               createPackage(dataDir, { requestId: id, platform: slot.platform, publishAt: slot.publishAt, caption, checks: [...gate.notes, ...(board?.checks ?? []).filter((c) => c !== "Storyboard OK."), ...(readTimeline(voicePaths(filePath), id)?.checks ?? [])] }, now());

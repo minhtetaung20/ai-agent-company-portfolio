@@ -33,3 +33,17 @@ test("the night run never asks a question, removes the keys and runs at most onc
   assert.match(task, /-Unattended/);
   assert.doesNotMatch(task, /-RunLevel Highest/);
 });
+
+test("the office starts at sign-in without a window, leaves a running office alone and restarts a stopped one a few times", () => {
+  const app = readFileSync(join(SCRIPTS, "start-app.ps1"), "utf8");
+  assert.match(app, /\[switch\]\$Background/);
+  assert.match(app, /if \(\$Background\) \{\s*# Sign-in start[^\n]*\n\s*if \(Get-OfficeNode\) \{ exit 0 \}/);
+  assert.match(app, /if \(-not \$Background\) \{ Open-AppWindow \}/, "no window at sign-in");
+  assert.match(app, /\$restarts\.Count -ge 5/, "restarts are limited");
+  assert.match(app, /a newer office is running; this watcher stops/);
+  assert.match(app, /Remove-Item Env:CAPY_TEXT_RUN_KEY/);
+  const task = readFileSync(join(SCRIPTS, "install-daily-task.ps1"), "utf8");
+  assert.match(task, /AI Agents Company - office/);
+  assert.match(task, /start-app\.ps1"\) \+ "`" -Background"/);
+  assert.match(task, /-MultipleInstances IgnoreNew/);
+});

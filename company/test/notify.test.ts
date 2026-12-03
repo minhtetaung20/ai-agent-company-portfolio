@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { recordError } from "../src/health.ts";
-import { collectNotices, MAX_PER_HOUR, MAX_TRIES, notifyState, queueNotice, quietNow, sendPending, type NotifyFetch } from "../src/notify.ts";
+import { collectNotices, missedRuns, MAX_PER_HOUR, MAX_TRIES, notifyState, queueNotice, quietNow, sendPending, type NotifyFetch } from "../src/notify.ts";
 
 // Built at run time so the file itself never looks like it holds a token.
 const TOKEN = ["123456789", "AA" + "x".repeat(33)].join(":");
@@ -166,6 +166,29 @@ test("messages are plain text and short", () => {
     assert.equal(row.text.length, 1000);
     assert.ok(!row.text.includes("\u0000"));
     assert.equal(existsSync(join(data, "errors.jsonl")), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a night run that never finished is told to the phone once, with the reason; nothing before daily work is on", () => {
+  const { dir, data, log } = setup();
+  try {
+    const runs = join(data, "daily-runs");
+    mkdirSync(runs, { recursive: true });
+    assert.deepEqual(missedRuns(data, "2026-12-09"), [], "daily work not turned on");
+    writeFileSync(join(data, "daily-settings.json"), JSON.stringify({ scriptsPerDay: 0, longPerWeek: 1 }));
+    writeFileSync(join(runs, "2026-12-05.done"), "finished");
+    writeFileSync(join(runs, "2026-12-07.done"), "finished with problems");
+    writeFileSync(join(runs, "2026-12-08.log"), "started");
+    assert.deepEqual(missedRuns(data, "2026-12-09"), [{ day: "2026-12-08", started: true }, { day: "2026-12-06", started: false }]);
+    assert.deepEqual(missedRuns(data, "2026-12-05"), [], "nothing before the first night run day");
+    const noon = new Date("2026-12-09T03:00:00Z");
+    collectNotices(log, noon);
+    collectNotices(log, noon);
+    const missed = readFileSync(join(data, "notify.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { kind: string; text: string }).filter((r) => r.kind === "daily_missed");
+    assert.equal(missed.length, 1, "once");
+    assert.match(missed[0]!.text, /2026-12-08[\s\S]*မပြီးခဲ့[\s\S]*2 ရက်/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

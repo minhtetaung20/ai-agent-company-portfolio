@@ -14,7 +14,7 @@ const out = process.env.PORTFOLIO_OUT ?? join(root, "out", "portfolio");
 const include = [
   "company/src", "company/test", "company/public", "company/rules", "company/package.json", "company/package-lock.json", "company/tsconfig.json",
   "scripts", "docs/DECISIONS.md", "assets/music/README.md", "assets/sfx/README.md", "assets/fonts/README.md",
-  "SECURITY.md", ".github/workflows/ci.yml", "daily.cmd", "make-draft.cmd", "make-voice.cmd", "render-maps.cmd", "keep-awake.cmd", "setup-notify.cmd", "install-daily-task.cmd", "remove-daily-task.cmd", "install-app.cmd", "write-script.cmd", "start-live.cmd", "forget-key.cmd",
+  "SECURITY.md", ".github/workflows/ci.yml", "daily.cmd", "make-draft.cmd", "make-voice.cmd", "render-maps.cmd", "keep-awake.cmd", "setup-notify.cmd", "install-daily-task.cmd", "remove-daily-task.cmd", "install-app.cmd", "write-script.cmd", "start-live.cmd", "forget-key.cmd", "rehearsal.cmd",
 ];
 const skip = (path) => /(^|\/)(node_modules|data|\.git)(\/|$)/.test(path) || /\.(ttf|jpg|png|npy|geojson|mp4|wav|mp3)$/i.test(path);
 

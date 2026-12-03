@@ -6,11 +6,15 @@
 #   - Does not wake a sleeping laptop (checks every 30 minutes would drain the battery while you are out).
 #   - Runs only when you are signed in to Windows (the draft video needs your screen session); never as admin.
 #   - Runs at most once a day, on battery too, and is stopped if it takes longer than 4 hours.
-# -Remove turns it off. -At "10:00" changes when the checks begin.
+# It also registers "AI Agents Company - office" (D-077): when you sign in to Windows the office starts in the
+#   background with no window (scripts\start-app.ps1 -Background), so the phone bot answers whenever the laptop
+#   is on, and it is started again if it stops. It starts now too.
+# -Remove turns both off. -At "10:00" changes when the checks begin.
 param([switch]$Remove, [string]$At = "08:00", [string]$From = "2026-12-05")
 
 $ErrorActionPreference = "Stop"
 $name = "AI Agents Company - night run"
+$officeName = "AI Agents Company - office"
 $repo = Split-Path -Parent $PSScriptRoot
 
 function Done([string]$message) {
@@ -20,10 +24,14 @@ function Done([string]$message) {
 }
 
 if ($Remove) {
-  if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
-    Unregister-ScheduledTask -TaskName $name -Confirm:$false
-    Done "The automatic night run is turned off."
+  $removed = $false
+  foreach ($task in @($name, $officeName)) {
+    if (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) {
+      Unregister-ScheduledTask -TaskName $task -Confirm:$false
+      $removed = $true
+    }
   }
+  if ($removed) { Done "The automatic night run and the office start at sign-in are turned off. A running office keeps running until you close it or restart Windows." }
   Done "The automatic night run was not turned on. Nothing changed."
 }
 
@@ -44,6 +52,13 @@ $triggers = @($trigger, $logon)
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 4) -MultipleInstances IgnoreNew
 $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
 Register-ScheduledTask -TaskName $name -Action $action -Trigger $triggers -Settings $settings -Principal $principal -Description "AI Agents Company: plans, writes and drafts the day's video, then sends it to Review. Never posts. See docs\DECISIONS.md D-071." -Force | Out-Null
+
+# The office at sign-in (D-077): no time limit, one copy only.
+$officeAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument ("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"" + (Join-Path $PSScriptRoot "start-app.ps1") + "`" -Background") -WorkingDirectory $repo
+$officeSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName $officeName -Action $officeAction -Trigger $logon -Settings $officeSettings -Principal $principal -Description "AI Agents Company: starts the office in the background at sign-in so the phone bot answers. Never posts. See docs\DECISIONS.md D-077." -Force | Out-Null
+Start-ScheduledTask -TaskName $officeName
+Write-Host "The office now starts by itself (no window) when you sign in to Windows, and it is running now."
 
 Write-Host ("The automatic run is on: once a day, at the first moment after " + $At + " that the laptop is on and online, starting " + $start.ToString("yyyy-MM-dd") + ". Use remove-daily-task.cmd to turn it off.")
 $answer = Read-Host "Type T and Enter to start one run now as a test (or just Enter to finish)"

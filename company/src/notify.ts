@@ -23,7 +23,7 @@ import { recentErrors, recordError } from "./health.ts";
 import { readJsonLines } from "./jsonl.ts";
 import { jstToMs, msToJst, reviewViews } from "./review.ts";
 
-export const NOTICE_KINDS = ["review_ready", "review_reminder", "review_overdue", "analytics_due", "errors", "budget", "daily_done", "daily_failed", "policy", "test"] as const;
+export const NOTICE_KINDS = ["review_ready", "review_reminder", "review_overdue", "analytics_due", "errors", "budget", "daily_done", "daily_failed", "daily_missed", "review_blocked", "policy", "test"] as const;
 export type NoticeKind = (typeof NOTICE_KINDS)[number];
 
 type Queued = { type: "queued"; id: string; kind: NoticeKind; key: string; text: string; time: string };
@@ -92,6 +92,30 @@ function when(jst: string): string {
 
 // Looks at the office and queues every notice that is due. Returns how many were added.
 // options.cards: the phone review (D-072) sends each new review as a video card itself, so no text notice.
+// The night run starts on this day (D-071). A day counts as missed when it is over and has no
+// daily-runs/<day>.done (written at the end of every run, also one with problems). Only while the owner has
+// turned daily work on (daily-settings.json with shorts or long videos), and only the last 7 days (D-077).
+export const NIGHT_RUN_FROM = "2026-12-05";
+
+export function missedRuns(dataDir: string, today: string): { day: string; started: boolean }[] {
+  try {
+    const settings = JSON.parse(readFileSync(join(dataDir, "daily-settings.json"), "utf8")) as { scriptsPerDay?: unknown; longPerWeek?: unknown };
+    if (!(Number(settings.scriptsPerDay) > 0 || Number(settings.longPerWeek) > 0)) return [];
+  } catch {
+    return [];
+  }
+  const out: { day: string; started: boolean }[] = [];
+  const base = Date.parse(`${today}T00:00:00Z`);
+  for (let back = 1; back <= 7; back += 1) {
+    const day = new Date(base - back * 86400000).toISOString().slice(0, 10);
+    if (day < NIGHT_RUN_FROM) break;
+    const runs = join(dataDir, "daily-runs");
+    if (existsSync(join(runs, `${day}.done`))) continue;
+    out.push({ day, started: existsSync(join(runs, `${day}.log`)) });
+  }
+  return out;
+}
+
 export function collectNotices(eventLog: string, now = new Date(), options: { cards?: boolean } = {}): number {
   const dataDir = dirname(eventLog);
   let added = 0;
@@ -123,6 +147,14 @@ export function collectNotices(eventLog: string, now = new Date(), options: { ca
   const fresh = recentErrors(eventLog, 200).filter((e) => Date.parse(e.time) >= hourAgo);
   if (fresh.length > 0) {
     add("errors", `errors:${nowJst.slice(0, 13)}`, `🔴 Office မှာ error ${fresh.length} ခု တက်နေတယ် (နောက်ဆုံး ၁ နာရီ)။\nOffice app → Health မှာ ကြည့်ပါ။`);
+  }
+
+  const missed = missedRuns(dataDir, nowJst.slice(0, 10));
+  if (missed.length > 0) {
+    const last = missed[0]!;
+    const why = last.started ? "စခဲ့ပေမဲ့ မပြီးခဲ့ပါ" : "laptop ပိတ်ထားလို့ ဒါမှမဟုတ် internet မရလို့ မစခဲ့ပါ";
+    const more = missed.length > 1 ? `\nနောက်ဆုံး ၇ ရက်မှာ ${missed.length} ရက် လွတ်ခဲ့ပါတယ်: ${missed.map((m) => m.day.slice(5)).join(", ")}` : "";
+    add("daily_missed", `missed:${last.day}`, `⚠️ ${last.day} ရဲ့ night run ${why}။ အဲ့ဒီနေ့အတွက် video မထွက်ခဲ့ပါ။${more}\nဒီနေ့ 08:00–24:00 အတွင်း laptop ဖွင့်ပြီး internet ချိတ်ထားရင် ဒီနေ့အတွက် run ပါမယ်။`);
   }
 
   try {
