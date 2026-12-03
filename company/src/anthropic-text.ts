@@ -109,6 +109,8 @@ export async function requestClaudeMessage(
     system: string;
     user: string;
     transport: AnthropicTransport;
+    // One picture sent before the text (a receipt screenshot, D-076). PNG, JPEG or WebP, base64.
+    image?: { mediaType: "image/png" | "image/jpeg" | "image/webp"; base64: string };
   },
 ): Promise<AnthropicResult> {
   if (input.apiKey.trim().length === 0) {
@@ -117,13 +119,21 @@ export async function requestClaudeMessage(
   if (!Number.isInteger(input.maxTokens) || input.maxTokens < 1) {
     throw new Error(FAILED);
   }
+  if (input.image !== undefined && (!/^[A-Za-z0-9+/]+=*$/.test(input.image.base64) || input.image.base64.length > 7_000_000)) {
+    throw new Error(FAILED);
+  }
   const body = JSON.stringify({
     model: ANTHROPIC_MODEL,
     max_tokens: input.maxTokens,
     thinking: ANTHROPIC_THINKING,
     output_config: { effort: ANTHROPIC_EFFORT },
     system: input.system,
-    messages: [{ role: "user", content: input.user }],
+    messages: [{
+      role: "user",
+      content: input.image === undefined
+        ? input.user
+        : [{ type: "image", source: { type: "base64", media_type: input.image.mediaType, data: input.image.base64 } }, { type: "text", text: input.user }],
+    }],
   });
   let response: { status: number; body: string };
   try {

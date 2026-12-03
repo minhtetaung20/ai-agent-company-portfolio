@@ -24,6 +24,8 @@ import { LESSON_AREAS } from "./lessons.ts";
 import { quietNow, readNotifySettings, validToken, type NotifyFetch } from "./notify.ts";
 import { decide, msToJst, ReviewError, reviewViews, undoDecision, type ReviewView } from "./review.ts";
 import { confirmRenewal, nextRenewal, stopSubscription, subscriptions } from "./subscriptions.ts";
+import { applyMoneyChoice, handleMoneyText, handleReceiptPhoto, type FileGet, type PhotoMessage } from "./phone-money.ts";
+import type { AnthropicTransport } from "./anthropic-text.ts";
 
 type Card = { type: "card"; key: string; reviewId: string; messageId: number; withVideo: boolean; time: string };
 type Pending = { type: "pending"; key: string; area: string; promptId: number; time: string };
@@ -85,6 +87,21 @@ export function makeBot(token: string, fetchImpl: NotifyFetch): Bot {
       result = null;
     }
     return { ok: response.ok, status: response.status, result };
+  };
+}
+
+// Downloads one file the owner sent (a receipt picture), at most 5 MB. The token only goes into the address.
+export function makeFileGet(token: string, fetchImpl: NotifyFetch): FileGet {
+  return async (filePath) => {
+    if (!/^[A-Za-z0-9_./-]{1,200}$/.test(filePath) || filePath.includes("..")) return null;
+    try {
+      const response = await fetchImpl(`https://api.telegram.org/file/bot${token}/${filePath}`, { method: "GET", signal: AbortSignal.timeout(30_000) });
+      if (!response.ok || response.bytes === undefined) return null;
+      const buffer = await response.bytes();
+      return buffer.byteLength <= 5 * 1024 * 1024 ? new Uint8Array(buffer) : null;
+    } catch {
+      return null;
+    }
   };
 }
 
@@ -186,8 +203,12 @@ export async function sendRenewalCards(eventLog: string, bot: Bot, now = new Dat
 type Update = {
   update_id?: unknown;
   callback_query?: { id?: unknown; from?: { id?: unknown }; data?: unknown; message?: { chat?: { id?: unknown }; message_id?: unknown } };
-  message?: { from?: { id?: unknown }; chat?: { id?: unknown; type?: unknown }; text?: unknown; reply_to_message?: { message_id?: unknown } };
+  message?: { from?: { id?: unknown }; chat?: { id?: unknown; type?: unknown }; text?: unknown; reply_to_message?: { message_id?: unknown } } & PhotoMessage;
 };
+
+// Money from the phone (D-076): reading receipt pictures needs the file download and, for the paid reading,
+// the live text key. Both are optional; without them only typed money lines work.
+export type MoneyTools = { getFile?: FileGet; apiKey?: string; transport?: AnthropicTransport };
 
 function packageText(view: ReviewView, dataDir: string): string {
   const dir = join(dataDir, "..", "..", "content", "battle-atlas", "packages", view.id);
@@ -229,7 +250,7 @@ export async function sendPostFile(dataDir: string, bot: Bot, chatId: string, vi
 }
 
 // Handles one batch of updates. Returns the number of decisions made.
-export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[], now = new Date()): Promise<number> {
+export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[], now = new Date(), money: MoneyTools = {}): Promise<number> {
   const dataDir = dirname(eventLog);
   const settings = readNotifySettings(dataDir);
   if (settings === null) return 0;
@@ -245,6 +266,18 @@ export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[
     if (q !== undefined) {
       if (String(q.from?.id) !== owner || String(q.message?.chat?.id) !== owner) continue; // not the owner: ignore
       const answer = (text: string) => bot("answerCallbackQuery", { callback_query_id: String(q.id ?? ""), text: text.slice(0, 190) });
+      const moneyMatch = /^m:([0-9a-f]{8}):(one|plan|inc|no)$/.exec(String(q.data ?? ""));
+      if (moneyMatch !== null) {
+        try {
+          const result = applyMoneyChoice(eventLog, moneyMatch[1]!, moneyMatch[2] as "one" | "plan" | "inc" | "no", now);
+          await answer(result.text);
+          const messageId = Number(q.message?.message_id);
+          if (result.label !== "" && Number.isInteger(messageId)) await bot("editMessageReplyMarkup", { chat_id: owner, message_id: messageId, reply_markup: { inline_keyboard: [[{ text: result.label.slice(0, 60), callback_data: "x" }]] } });
+        } catch (error) {
+          await answer(error instanceof Error ? `မမှတ်နိုင်ပါ: ${error.message}`.slice(0, 190) : "မမှတ်နိုင်ပါ");
+        }
+        continue;
+      }
       const planMatch = /^p:([A-Za-z0-9_-]{8}):(same|chg|stop)$/.exec(String(q.data ?? ""));
       if (planMatch !== null) {
         const card = all.filter((r): r is PlanCard => r.type === "plancard").find((r) => r.key === planMatch[1]);
@@ -265,7 +298,7 @@ export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[
           } else {
             await answer("Laptop ရဲ့ Money page မှာ ပြင်ပေးပါ");
             await done("✏️ ပြောင်းပြီ");
-            await bot("sendMessage", { chat_id: owner, text: "✏️ Office app → Money → \"Plan changed\" မှာ plan အသစ်နဲ့ စျေးကို ထည့်ပေးပါ။ ဒါမှမဟုတ် ပြေစာ screenshot ကို Claude ကို ပို့ပေးပါ။" });
+            await bot("sendMessage", { chat_id: owner, text: "✏️ Plan အသစ်ကို ဒီမှာ ရိုက်ပို့ပါ (ဥပမာ: plan Higgsfield Plus 6000 ယန်း)၊ ဒါမှမဟုတ် ပြေစာ screenshot ပို့ပါ။ Laptop ရဲ့ Money page မှာလည်း ပြင်လို့ရပါတယ်။" });
           }
         } catch (error) {
           await answer(error instanceof Error ? error.message.slice(0, 190) : "မမှတ်နိုင်ပါ");
@@ -342,7 +375,20 @@ export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[
       if (String(m.from?.id) !== owner || String(m.chat?.id) !== owner || m.chat?.type !== "private") continue;
       const replyTo = Number(m.reply_to_message?.message_id);
       const pending = all.filter((r): r is Pending => r.type === "pending" && r.promptId === replyTo).at(-1);
-      if (pending === undefined || typeof m.text !== "string") continue; // ordinary messages are not commands
+      if (pending === undefined) {
+        // Not a reject reason: a money line, a receipt picture, or an ordinary message (ignored).
+        try {
+          if (typeof m.text === "string") await handleMoneyText(eventLog, bot, owner, m.text, now);
+          else if (m.photo !== undefined || m.document !== undefined) {
+            await handleReceiptPhoto(eventLog, bot, money.getFile ?? (async () => null), owner, m, { now, ...(money.apiKey !== undefined ? { apiKey: money.apiKey } : {}), ...(money.transport !== undefined ? { transport: money.transport } : {}) });
+          }
+        } catch (error) {
+          recordError(eventLog, "phone money", error, now);
+          await bot("sendMessage", { chat_id: owner, text: "မမှတ်နိုင်ပါ။ Laptop ရဲ့ Money page ကို သုံးပါ။" });
+        }
+        continue;
+      }
+      if (typeof m.text !== "string") continue;
       const card = cards.get(pending.key);
       const view = card ? reviewViews(dataDir, now).find((v) => v.id === card.reviewId) : undefined;
       if (card === undefined || view === undefined || view.status !== "waiting") {
@@ -371,10 +417,11 @@ export function savedOffset(dataDir: string): number {
 
 // Runs inside the office: long-polls Telegram for button presses (about one call every 25 seconds) and sends
 // cards for new reviews every minute. Stops with the office.
-export function phoneReviewLoop(eventLog: string, token: string | undefined, fetchImpl: NotifyFetch | undefined, now: () => Date): { stop: () => void } {
+export function phoneReviewLoop(eventLog: string, token: string | undefined, fetchImpl: NotifyFetch | undefined, now: () => Date, extra: { apiKey?: string } = {}): { stop: () => void } {
   const dataDir = dirname(eventLog);
   if (readNotifySettings(dataDir) === null || !validToken(token) || fetchImpl === undefined) return { stop: () => undefined };
   const bot = makeBot(token, fetchImpl);
+  const money: MoneyTools = { getFile: makeFileGet(token, fetchImpl), ...(extra.apiKey !== undefined ? { apiKey: extra.apiKey } : {}) };
   let running = true;
   const controller = new AbortController();
   const cardTimer = setInterval(() => {
@@ -388,7 +435,7 @@ export function phoneReviewLoop(eventLog: string, token: string | undefined, fet
       if (!running) return;
       if (reply.ok && Array.isArray(reply.result)) {
         try {
-          await handleUpdates(eventLog, bot, reply.result as Update[], now());
+          await handleUpdates(eventLog, bot, reply.result as Update[], now(), money);
         } catch (error) {
           recordError(eventLog, "phone review", error, now());
         }

@@ -389,7 +389,7 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
     notify: notifyState(dirname(filePath), env.CAPY_NOTIFY_TOKEN),
   });
   const notices = notifyWatcher(filePath, env.CAPY_NOTIFY_TOKEN, options.notifyFetch, now);
-  const phoneReview = phoneReviewLoop(filePath, env.CAPY_NOTIFY_TOKEN, options.notifyFetch, now);
+  const phoneReview = phoneReviewLoop(filePath, env.CAPY_NOTIFY_TOKEN, options.notifyFetch, now, { apiKey: liveKey(env) });
   const tokens = new Map<string, StoredToken>();
   const chiefTokens = new Map<string, number>();
   const budgetTokens = new Map<string, number>();
@@ -2798,9 +2798,11 @@ if (entry !== undefined && import.meta.url === pathToFileURL(entry).href) {
   const platformFetch: WeatherFetch = (url) => send(url, { signal: AbortSignal.timeout(10_000) });
   // Phone notices go only to Telegram's own address (D-070), and only when the owner set them up.
   const notifyFetch: NotifyFetch = async (url, init) => {
-    if (!url.startsWith("https://api.telegram.org/bot")) return { ok: false, status: 0 };
+    const file = url.startsWith("https://api.telegram.org/file/bot");
+    if (!url.startsWith("https://api.telegram.org/bot") && !file) return { ok: false, status: 0 };
+    if (file !== (init.method === "GET")) return { ok: false, status: 0 }; // downloads are GET, methods are POST
     const response = await send(url, { ...init, signal: init.signal ?? AbortSignal.timeout(10_000) });
-    return { ok: response.ok, status: response.status, json: () => response.json() };
+    return { ok: response.ok, status: response.status, json: () => response.json(), bytes: () => response.arrayBuffer() };
   };
   // Anything unexpected is written to the error log (no secrets) before the office stops.
   process.on("uncaughtException", (error) => {

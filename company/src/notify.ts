@@ -33,8 +33,9 @@ type NotifyRecord = Queued | Sent | Failed;
 
 export type NotifySettings = { enabled: boolean; chatId: string };
 
-export type NotifyResponse = { ok: boolean; status: number; json?: () => Promise<unknown> };
-export type NotifyFetch = (url: string, init: { method: "POST"; headers?: Record<string, string>; body: string | FormData; signal?: AbortSignal }) => Promise<NotifyResponse>;
+export type NotifyResponse = { ok: boolean; status: number; json?: () => Promise<unknown>; bytes?: () => Promise<ArrayBuffer> };
+// POST for Bot API methods; GET only to download a file the owner sent (D-076).
+export type NotifyFetch = (url: string, init: { method: "POST" | "GET"; headers?: Record<string, string>; body?: string | FormData; signal?: AbortSignal }) => Promise<NotifyResponse>;
 
 export const MAX_PER_HOUR = 10;
 export const MAX_TRIES = 3;
