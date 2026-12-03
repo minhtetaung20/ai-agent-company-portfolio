@@ -60,6 +60,12 @@ test("rules: the quality gate blocks short TikToks and YouTube links in TikTok c
   assert.match(releaseGate(rules, "tiktok", 72, "Full story on YouTube.com").problems.join(), /youtube\.com/);
   assert.match(releaseGate(rules, "facebook", 90, "Subscribe!").problems.join(), /subscribe/);
   assert.match(releaseGate(rules, "facebook", 90, "about the election").notes.join(), /owner must decide/);
+  // v1.1 (owner, 2026-12-03): YouTube long 8:00 to 15:00, a warning above 12:00
+  assert.equal(rules.version, "1.1");
+  assert.equal(releaseGate(rules, "youtube", 600, "").ok, true);
+  assert.deepEqual([releaseGate(rules, "youtube", 790, "").ok, /longer than the 12:00 target/.test(releaseGate(rules, "youtube", 790, "").notes.join())], [true, true]);
+  assert.match(releaseGate(rules, "youtube", 470, "").problems.join(), /no mid-roll ads/);
+  assert.match(releaseGate(rules, "youtube", 905, "").problems.join(), /At most 900 s/);
 });
 
 test("review: a day ahead, approve, and reject with a reason that becomes a lesson and a fix request", () => {

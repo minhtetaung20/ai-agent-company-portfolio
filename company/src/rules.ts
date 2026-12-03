@@ -8,7 +8,7 @@ import { join } from "node:path";
 
 export const RULES_DIR = fileURLToPath(new URL("../rules/", import.meta.url));
 
-type PlatformRule = { minSeconds?: number; minSecondsExclusive?: number; maxSeconds?: number };
+type PlatformRule = { minSeconds?: number; minSecondsExclusive?: number; maxSeconds?: number; warnAboveSeconds?: number };
 export type Rules = {
   version: string;
   operationalHandover: boolean;
@@ -53,6 +53,9 @@ export function releaseGate(rules: Rules, platform: string, seconds: number, cap
   for (const word of rules.escalate) {
     if (lower.includes(word)) notes.push(`Sensitive topic ("${word}"): the owner must decide before publishing.`);
   }
+  const clock = (n: number): string => `${Math.floor(n / 60)}:${String(Math.round(n % 60)).padStart(2, "0")}`;
+  if (p.minSeconds !== undefined && seconds < p.minSeconds && platform === "youtube") problems.push(`Under ${clock(p.minSeconds)}: no mid-roll ads.`);
+  if (problems.length === 0 && p.warnAboveSeconds !== undefined && seconds > p.warnAboveSeconds) notes.push(`⚠️ ${clock(seconds)} is longer than the ${clock(p.warnAboveSeconds)} target: check that it keeps moving, or ask for a shorter cut.`);
   if (problems.length === 0) notes.unshift(`Rules v${rules.version}: length ${seconds} s OK.`);
   return { ok: problems.length === 0, problems, notes };
 }

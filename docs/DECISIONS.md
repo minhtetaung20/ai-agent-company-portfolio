@@ -459,3 +459,8 @@ chosen yet; every spend needs owner approval first.
 - **Rehearsal:** `rehearsal.cmd` (and a test) runs the whole night-run path in a throwaway copy: plan a long video, write its script through the real script desk with a stand-in for Claude, build the long and six clip storyboards, map specs and a quiet stand-in voice, upload each draft (English and Burmese long, six clips) through a real office, check the release slots (YouTube 1, Facebook 1, TikTok 6, Shorts 3), approve every card with the phone buttons and check the packages (captions, YouTube chapters and `.srt`). No provider is called and no real data is touched.
 **Reason:** The owner found the bot silent while the office was closed, asked what a professional engineer would add before Dec 5, and approved these.
 **Consequence:** The first rehearsal found the silent hold-back above. Whether the YouTube long video may run longer than 12 minutes is a playbook rule (owner decision); it is unchanged.
+
+### D-078: YouTube long video length: target 10 minutes, 8 to 15 allowed (rules v1.1, from the owner)
+**Decision:** Scripts still aim at about 10 minutes (9-11). The hard rule for the YouTube long video is now at least 8:00 (mid-roll ads need it) and at most 15:00. Between 12:00 and 15:00 the video goes to review with a warning on its card ("longer than the 12:00 target"). Under 8:00 or over 15:00 it is held back and the phone is told why (D-077). `rules/rules-v1.1.json` (v1.0 stays for rollback); the playbook table is updated.
+**Reason:** The first rehearsal showed a slower voice can push a 10-minute script past 12 minutes, which v1.0 held back. Retention matters more than length; the target is revisited after the first 5-10 videos' retention numbers.
+**Consequence:** None for cost.

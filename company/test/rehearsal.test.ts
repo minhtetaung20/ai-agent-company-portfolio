@@ -16,7 +16,7 @@ test("rehearsal: the whole night-run path, plan to phone packages, works end to 
 });
 
 test("a video held back by a rule is told to the phone, not only written to the error log", async () => {
-  const { steps, root } = await rehearse({ voiceWordsPerSecond: 1.5 }); // a slow voice: the long video runs over 12 minutes
+  const { steps, root } = await rehearse({ voiceWordsPerSecond: 1.1 }); // a very slow voice: the long video runs over 15 minutes
   try {
     assert.equal(steps.find((s) => s.name === "drafts to review")!.ok, false);
     const notices = readFileSync(join(root, "company", "data", "notify.jsonl"), "utf8");
