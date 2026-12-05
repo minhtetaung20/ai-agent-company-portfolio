@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { handleUpdates, makeBot, savedOffset, sendCards, type Bot } from "../src/phone-review.ts";
+import { cleanDuplicateCards, handleUpdates, makeBot, savedOffset, sendCards, type Bot } from "../src/phone-review.ts";
 import { decide, reviewViews, undoDecision } from "../src/review.ts";
 import { readLessons } from "../src/lessons.ts";
 import { renderReviewPage } from "../src/review-page.ts";
@@ -220,6 +220,27 @@ test("a slow upload is not sent again by the next round (the 80-copies bug on th
     assert.equal(await first, 1);
     assert.equal(await sendCards(log, slow, NOON), 0);
     assert.deepEqual(calls, ["sendVideo"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("copies of a card are deleted (the newest stays) and 'reviews' lists the waiting videos with a jump button", async () => {
+  const { dir, data, log } = setup();
+  try {
+    const card = (key: string, messageId: number, time: string) => JSON.stringify({ type: "card", key, reviewId: "ba-x-tiktok-1", messageId, withVideo: true, time });
+    writeFileSync(join(data, "phone-review.jsonl"), [card("aaaaaaaa", 11, "2026-12-03T02:01:00Z"), card("cccccccc", 13, "2026-12-03T02:03:00Z"), card("bbbbbbbb", 12, "2026-12-03T02:02:00Z")].join("\n") + "\n");
+    const tg = fakeBot();
+    assert.equal(await cleanDuplicateCards(log, tg.bot), 2);
+    assert.deepEqual(tg.calls.map((c) => [(c.payload as Record<string, unknown>).message_id]), [[11], [12]], "the newest (13) stays");
+    assert.equal(await cleanDuplicateCards(log, tg.bot), 0, "once");
+    await handleUpdates(log, tg.bot, [{ update_id: 5, message: { from: { id: Number(OWNER) }, chat: { id: Number(OWNER), type: "private" }, text: "reviews" } }], NOON);
+    const list = tg.calls.at(-1)!.payload as { text: string; reply_markup: { inline_keyboard: { text: string; callback_data: string }[][] } };
+    assert.match(list.text, /1\. x — TikTok — 12-05 09:00/);
+    assert.deepEqual(list.reply_markup.inline_keyboard, [[{ text: "1", callback_data: "j:cccccccc" }]]);
+    await handleUpdates(log, tg.bot, [press(6, "j:cccccccc")], NOON);
+    const jump = tg.calls.at(-1)!.payload as { reply_parameters: { message_id: number } };
+    assert.equal(jump.reply_parameters.message_id, 13);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

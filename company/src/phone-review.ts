@@ -37,7 +37,8 @@ type Pending = { type: "pending"; key: string; area: string; promptId: number; t
 type Done = { type: "done"; key: string; decision: "approved" | "rejected" | "undone"; time: string };
 type Offset = { type: "offset"; next: number; time: string };
 type PlanCard = { type: "plancard"; key: string; sub: string; renewal: string; messageId: number; time: string };
-type Row = Card | Pending | Done | Offset | PlanCard;
+type Removed = { type: "removed"; messageId: number; ok: boolean; time: string };
+type Row = Card | Pending | Done | Offset | PlanCard | Removed;
 
 export const TELEGRAM_VIDEO_LIMIT = 49 * 1024 * 1024;
 
@@ -196,6 +197,62 @@ export async function sendCards(eventLog: string, bot: Bot, now = new Date(), ha
   return sent;
 }
 
+// Copies of the same review card (sent again while a slow upload was still running) are deleted from the chat,
+// so one card per video stays (D-081 fix). Telegram lets a bot delete its own messages for 48 hours.
+export async function cleanDuplicateCards(eventLog: string, bot: Bot, max = 30): Promise<number> {
+  const dataDir = dirname(eventLog);
+  const settings = readNotifySettings(dataDir);
+  if (settings === null) return 0;
+  const all = rows(dataDir);
+  const removed = new Set(all.filter((r): r is Removed => r.type === "removed").map((r) => r.messageId));
+  const cards = all.filter((r): r is Card => r.type === "card");
+  const latest = new Map<string, Card>();
+  for (const c of cards) {
+    const was = latest.get(c.reviewId);
+    if (was === undefined || c.time >= was.time) latest.set(c.reviewId, c);
+  }
+  let done = 0;
+  for (const c of cards) {
+    if (done >= max) break;
+    if (latest.get(c.reviewId) === c || removed.has(c.messageId)) continue;
+    const reply = await bot("deleteMessage", { chat_id: settings.chatId, message_id: c.messageId });
+    write(dataDir, { type: "removed", messageId: c.messageId, ok: reply.ok, time: new Date().toISOString() });
+    removed.add(c.messageId);
+    done += 1;
+  }
+  return done;
+}
+
+function shortName(view: ReviewView): string {
+  return view.requestId.replace(/^ba-/, "").replace(/-\d{8}(?=-c\d+$|$)/, "").replace(/-/g, " ");
+}
+
+// The list of waiting reviews: one line each, and a numbered button that points at that video's card.
+export async function sendReviewList(eventLog: string, bot: Bot, now = new Date()): Promise<number> {
+  const dataDir = dirname(eventLog);
+  const settings = readNotifySettings(dataDir);
+  if (settings === null) return 0;
+  const cards = rows(dataDir).filter((r): r is Card => r.type === "card");
+  const waiting = reviewViews(dataDir, now).filter((v) => v.status === "waiting");
+  if (waiting.length === 0) {
+    await bot("sendMessage", { chat_id: settings.chatId, text: "📋 Review စောင့်နေတဲ့ video မရှိပါ။" });
+    return 0;
+  }
+  const lines = waiting.map((v, i) => {
+    const qc = qcFor(dataDir, v.id);
+    const mark = qc === undefined || qc.verdict === "skipped" ? "" : qc.verdict === "ok" ? " · QC ✅" : " · QC ⚠️";
+    return `${i + 1}. ${shortName(v)} — ${where(v)} — ${v.publishAt.slice(5).replace("T", " ")}${mark}`;
+  });
+  const buttons = waiting.map((v, i) => {
+    const card = cards.filter((c) => c.reviewId === v.id).sort((a, b) => a.time.localeCompare(b.time)).at(-1);
+    return { text: String(i + 1), callback_data: card ? `j:${card.key}` : "x" };
+  });
+  const keyboard = [];
+  for (let i = 0; i < buttons.length; i += 5) keyboard.push(buttons.slice(i, i + 5));
+  await bot("sendMessage", { chat_id: settings.chatId, text: `📋 Review စောင့်နေတဲ့ video ${waiting.length} ခု (တင်မယ့်အချိန်အစဉ်လိုက်)\n\n${lines.join("\n")}\n\nနံပါတ်ကို နှိပ်ရင် အဲဒီ video ရဲ့ card ကို ပြပေးမယ် (ပေါ်လာတဲ့ message ထဲက ကိုးကားချက်ကို နှိပ်ပါ)။`.slice(0, 4000), reply_markup: { inline_keyboard: keyboard } });
+  return waiting.length;
+}
+
 // A day before a plan renews (D-075), the phone asks whether it is still the same, so the money page stays
 // exact without the owner having to remember to tell the office.
 export async function sendRenewalCards(eventLog: string, bot: Bot, now = new Date()): Promise<number> {
@@ -235,6 +292,8 @@ type Update = {
 export type MoneyTools = { getFile?: FileGet; apiKey?: string; transport?: AnthropicTransport; askChief?: AskChief; status?: () => string };
 
 // "status" (or /status, "အခြေအနေ") on the phone: what the company is doing now (D-081).
+// "review" / "reviews" / "/reviews" / "စစ်ရန်": the list of videos waiting for review, one button each (D-081).
+export const REVIEW_WORDS = /^\s*\/?(reviews?|စစ်ရန်|စစ်ရမယ့်\s*video)\s*$/i;
 export const STATUS_WORDS = /^\s*\/?(status|အခြေအနေ|ဘာလုပ်နေလဲ)\s*[?？]?\s*$/i;
 
 function packageText(view: ReviewView, dataDir: string): string {
@@ -293,6 +352,14 @@ export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[
     if (q !== undefined) {
       if (String(q.from?.id) !== owner || String(q.message?.chat?.id) !== owner) continue; // not the owner: ignore
       const answer = (text: string) => bot("answerCallbackQuery", { callback_query_id: String(q.id ?? ""), text: text.slice(0, 190) });
+      const jump = /^j:([A-Za-z0-9_-]{8})$/.exec(String(q.data ?? ""));
+      if (jump !== null) {
+        const card = cards.get(jump[1]!);
+        const view = card ? reviewViews(dataDir, now).find((v) => v.id === card.reviewId) : undefined;
+        await answer(view ? shortName(view) : "မတွေ့ပါ");
+        if (card !== undefined && view !== undefined) await bot("sendMessage", { chat_id: owner, text: `👆 ${shortName(view)} (${where(view)}) — ဒီ card ပါ။ အပေါ်က ကိုးကားချက်ကို နှိပ်ရင် video ဆီ ရောက်မယ်။`, reply_parameters: { message_id: card.messageId, allow_sending_without_reply: true } });
+        continue;
+      }
       const chiefMatch = /^c:([0-9a-f]{8}):(ok|no)$/.exec(String(q.data ?? ""));
       if (chiefMatch !== null) {
         try {
@@ -417,7 +484,9 @@ export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[
       if (pending === undefined) {
         // Not a reject reason: a money line, a receipt picture, or an ordinary message (ignored).
         try {
-          if (typeof m.text === "string" && STATUS_WORDS.test(m.text)) {
+          if (typeof m.text === "string" && REVIEW_WORDS.test(m.text)) {
+            await sendReviewList(eventLog, bot, now);
+          } else if (typeof m.text === "string" && STATUS_WORDS.test(m.text)) {
             await bot("sendMessage", { chat_id: owner, text: money.status?.() ?? statusText(dataDir, [], now) });
           } else if (typeof m.text === "string") {
             const handled = await handleMoneyText(eventLog, bot, owner, m.text, now);
@@ -471,6 +540,8 @@ export function phoneReviewLoop(eventLog: string, token: string | undefined, fet
   const controller = new AbortController();
   let checking = false;
   let carding = false;
+  let listSent = false;
+  let cleaned = 0;
   const cardTimer = setInterval(() => {
     if (!netState().online) return; // everything here needs the internet; it waits (D-081)
     // the quality check (D-080): one waiting video at a time, before its card
@@ -487,6 +558,14 @@ export function phoneReviewLoop(eventLog: string, token: string | undefined, fet
     carding = true;
     void (async () => {
       try {
+        // copies of a card from the slow-upload bug are deleted; after a clean-up the owner gets the list
+        const removedNow = await cleanDuplicateCards(eventLog, bot);
+        cleaned += removedNow;
+        if (removedNow === 0 && cleaned > 0 && !listSent) {
+          listSent = true;
+          await bot("sendMessage", { chat_id: readNotifySettings(dataDir)?.chatId ?? "", text: "🧹 ထပ်နေတဲ့ review card တွေကို ဖျက်ပြီး video တစ်ခုကို card တစ်ခုပဲ ထားလိုက်ပါပြီ။" });
+          await sendReviewList(eventLog, bot, now());
+        }
         await sendCards(eventLog, bot, now(), extra.apiKey !== undefined);
       } catch (error) {
         recordError(eventLog, "phone review", error, now());
