@@ -10,7 +10,8 @@ export const FONT_ASSETS = fileURLToPath(new URL("../../assets/fonts/", import.m
 export const RENDER_SCRIPT = fileURLToPath(new URL("../public/map-render.js", import.meta.url));
 export const DRAFT_SCRIPT = fileURLToPath(new URL("../public/draft-cut.js", import.meta.url));
 export const BRAND_SCRIPT = fileURLToPath(new URL("../public/brand.js", import.meta.url));
-export const RENDER_BODY_LIMIT = 400 * 1024 * 1024;
+// A 15-minute 16:9 draft at 6 Mbit/s is about 680 MB (D-080: a 10:42 draft at 8 Mbit/s hit the old 400 MB limit).
+export const RENDER_BODY_LIMIT = 1000 * 1024 * 1024;
 
 const ASSET_TYPES: Record<string, string> = { ".jpg": "image/jpeg", ".png": "image/png", ".json": "application/json", ".ttf": "font/ttf" };
 const ASSET_NAME = /^[a-z0-9][a-z0-9-]{0,40}\.(jpg|png|json|ttf)$/i;

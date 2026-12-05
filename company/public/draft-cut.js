@@ -375,7 +375,7 @@ async function main() {
   const make = async () => {
     // vertical videos are posted from the phone: the bitrate keeps the file under Telegram's 50 MB so the
     // full 1080x1920 file can be sent there (D-075); 16:9 long videos keep 8 Mbps for YouTube
-    const bitrate = W > H ? 8_000_000 : Math.max(2_500_000, Math.min(8_000_000, Math.floor((46e6 * 8) / Math.max(1, cut.seconds)) - 250_000));
+    const bitrate = W > H ? 6_000_000 : Math.max(2_500_000, Math.min(8_000_000, Math.floor((46e6 * 8) / Math.max(1, cut.seconds)) - 250_000));
     const config = await encoderConfig(bitrate);
     if (config === null) throw new Error("This window cannot encode H.264 video. Please use Microsoft Edge.");
     const total = Math.round(cut.seconds * FPS);
