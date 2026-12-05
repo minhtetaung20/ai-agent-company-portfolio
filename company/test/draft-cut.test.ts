@@ -102,10 +102,11 @@ test("draft pages report progress and failures to data/render-status.json and th
     const studio = join(dir, "content", "battle-atlas", "studio");
     mkdirSync(studio, { recursive: true });
     writeFileSync(join(studio, "ba-test-009.json"), JSON.stringify({ ...BOARD, mode: "mock", targetSeconds: 70, counts: { map: 1, image: 1, clip: 0 }, checks: [], creditsUsed: 0 }));
-    const running = await startOfficeServer({ filePath: events });
+    const running = await startOfficeServer({ filePath: events, port: 0 });
+    let token: string | undefined;
     try {
       const page = await call(`${running.origin}/draft/ba-test-009`, "GET");
-      const token = /"token":"([^"]+)"/.exec(page.body)?.[1];
+      token = /"token":"([^"]+)"/.exec(page.body)?.[1];
       const headers = { origin: running.origin, "content-type": "application/json" };
       assert.equal((await call(`${running.origin}/draft/ba-test-009/status?token=bad`, "POST", Buffer.from('{"state":"working","message":"x"}'), headers)).status, 403);
       assert.equal((await call(`${running.origin}/draft/ba-test-009/status?token=${token}`, "POST", Buffer.from('{"state":"hacked","message":"x"}'), headers)).status, 400);
@@ -113,8 +114,18 @@ test("draft pages report progress and failures to data/render-status.json and th
       assert.match(readFileSync(join(data, "render-status.json"), "utf8"), /40%/);
       assert.equal((await call(`${running.origin}/draft/ba-test-009/status?token=${token}`, "POST", Buffer.from('{"state":"failed","message":"encoder broke"}'), headers)).status, 204);
       assert.match(readFileSync(join(data, "errors.jsonl"), "utf8"), /encoder broke/);
+      assert.doesNotMatch(readFileSync(join(data, "render-tokens.json"), "utf8"), new RegExp(String(token)), "only a hash is kept");
     } finally {
       await running.close();
+    }
+    // the office restarts while the window is still drawing (D-081 fix): the page's token still works
+    const again = await startOfficeServer({ filePath: events });
+    try {
+      const headers = { origin: again.origin, "content-type": "application/json" };
+      assert.equal((await call(`${again.origin}/draft/ba-test-009/status?token=${token}`, "POST", Buffer.from('{"state":"working","message":"Putting the draft together: 60%"}'), headers)).status, 204);
+      assert.match(readFileSync(join(data, "render-status.json"), "utf8"), /60%/);
+    } finally {
+      await again.close();
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

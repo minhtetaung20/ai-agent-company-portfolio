@@ -114,6 +114,19 @@ try {
 # Done just before the start, so the older watcher finds the new office when it looks (15 s later).
 if (-not $Background) {
   $old = Get-OfficeNode
+  # A video is being drawn right now (D-081 fix): leave the office running and only open the window, so the
+  # drawing is not disturbed. The new code is picked up at the next start.
+  $statusFile = Join-Path $repo "company\data\render-status.json"
+  if ($old -and (Test-Path $statusFile) -and $Page -notmatch '^(draft|render)/') {
+    try {
+      $last = Get-Content $statusFile -Raw | ConvertFrom-Json
+      if (($last.state -eq "working" -or $last.state -eq "started") -and ((Get-Date) - [datetime]$last.time).TotalMinutes -lt 3) {
+        Write-RunLog "a draft is being drawn; the office was left running and only the window was opened"
+        Open-AppWindow
+        exit 0
+      }
+    } catch { }
+  }
   if ($old) { Stop-Process -Id $old.Id -Force; Start-Sleep -Milliseconds 500 }
 }
 

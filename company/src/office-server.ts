@@ -1,5 +1,5 @@
-import { randomBytes, randomUUID } from "node:crypto";
-import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createReadStream, existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -459,7 +459,17 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
   const budgetTokens = new Map<string, number>();
   const moneyTokens = new Map<string, number>();
   const reviewTokens = new Map<string, number>();
+  // Draft/render page tokens survive an office restart (D-081 fix): a restart while a 10-minute video was being
+  // drawn made its token unknown, so its progress and the finished video were refused. Only a hash is kept.
+  const renderTokenFile = join(dirname(filePath), "render-tokens.json");
   const renderTokens = new Map<string, { id: string; expiresAt: number }>();
+  try {
+    const saved = JSON.parse(readFileSync(renderTokenFile, "utf8")) as Record<string, { id?: unknown; expiresAt?: unknown }>;
+    for (const [hash, r] of Object.entries(saved)) if (typeof r.id === "string" && typeof r.expiresAt === "number" && r.expiresAt > now().getTime()) renderTokens.set(hash, { id: r.id, expiresAt: r.expiresAt });
+  } catch {
+    // none saved yet
+  }
+  const tokenHash = (token: string): string => createHash("sha256").update(token).digest("hex");
   const goalTokens = new Map<string, StoredGoalToken>();
   const channelTokens = new Map<string, StoredChannelToken>();
   const videoTokens = new Map<string, StoredVideoToken>();
@@ -1355,13 +1365,21 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
   }
   function issueRenderToken(id: string): string {
     const token = randomBytes(32).toString("base64url");
-    // a page records several clips, so its token lives an hour and is not used up per clip
-    renderTokens.set(token, { id, expiresAt: now().getTime() + 6 * TOKEN_TTL_MS });
+    // a page records several clips (and a long video takes a while), so its token lives 3 hours and is not
+    // used up per clip
+    for (const [hash, r] of renderTokens) if (r.expiresAt <= now().getTime()) renderTokens.delete(hash);
+    renderTokens.set(tokenHash(token), { id, expiresAt: now().getTime() + 18 * TOKEN_TTL_MS });
+    try {
+      writeFileSync(`${renderTokenFile}.part`, JSON.stringify(Object.fromEntries(renderTokens)), "utf8");
+      renameSync(`${renderTokenFile}.part`, renderTokenFile);
+    } catch (error) {
+      recordError(filePath, "render token", error, now());
+    }
     return token;
   }
   function renderTokenOk(token: string | null, id: string): boolean {
     if (token === null) return false;
-    const record = renderTokens.get(token);
+    const record = renderTokens.get(tokenHash(token));
     return record !== undefined && record.id === id && record.expiresAt > now().getTime();
   }
   function takeChiefToken(token: string | null): boolean {
