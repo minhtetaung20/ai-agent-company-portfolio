@@ -12,9 +12,13 @@ export function channelOf(view: { channel?: string }): Channel {
 export function channelDir(dataDir: string, channel: Channel = "battle-atlas"): string {
   return join(dataDir, "..", "..", "content", channel);
 }
+// A finished video made outside the company (in chat) and dropped into content/<channel>/ready (ready-intake.ts).
+export function isExternal(view: { channel?: string; source?: string }): boolean {
+  return view.source === "ready" || channelOf(view) === "ai-atlas";
+}
 // Where a review's video file is before it is copied into its posting package.
-export function sourceDirFor(dataDir: string, view: { channel?: string }): string {
-  return channelOf(view) === "ai-atlas" ? join(channelDir(dataDir, "ai-atlas"), "ready") : join(channelDir(dataDir), "drafts");
+export function sourceDirFor(dataDir: string, view: { channel?: string; source?: string }): string {
+  return isExternal(view) ? join(channelDir(dataDir, channelOf(view)), "ready") : join(channelDir(dataDir), "drafts");
 }
 export function packageDirFor(dataDir: string, view: { id: string; channel?: string }): string {
   return join(channelDir(dataDir, channelOf(view)), "packages", view.id);

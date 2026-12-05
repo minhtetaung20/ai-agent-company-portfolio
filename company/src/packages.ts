@@ -10,7 +10,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { join } from "node:path";
 
 import type { ReviewView } from "./review.ts";
-import { packageDirFor, sourceDirFor } from "./channels.ts";
+import { isExternal, packageDirFor, sourceDirFor } from "./channels.ts";
 
 export type ScriptSections = { title: string; caption: string; hashtags: string; myTitle: string; myLines: string[]; myCaption: string; sources: string };
 
@@ -176,7 +176,16 @@ export function buildPackage(dataDir: string, view: ReviewView, opts: { realisti
   if (existsSync(source)) copyFileSync(source, join(dir, "FINAL.mp4"));
   const s = scriptSections(dataDir, view.requestId);
   writeFileSync(join(dir, "caption.txt"), `${view.caption}\n`, "utf8");
-  if (view.platform === "youtube_my") {
+  if (isExternal(view)) {
+    // a finished video from the ready folder: its own title, the caption as the description, and a thumbnail
+    // when one with the same name (.jpg) was put next to it
+    if (view.platform.startsWith("youtube")) {
+      writeFileSync(join(dir, "title.txt"), `${(view.title || view.caption.split("\n")[0] || view.requestId).slice(0, 100)}\n`, "utf8");
+      writeFileSync(join(dir, "description.txt"), `${view.caption}\n`, "utf8");
+      const thumb = join(sourceDirFor(dataDir, view), view.video.replace(/\.mp4$/i, ".jpg"));
+      if (view.platform !== "youtube_shorts" && existsSync(thumb)) copyFileSync(thumb, join(dir, "thumbnail.jpg"));
+    }
+  } else if (view.platform === "youtube_my") {
     // the Burmese long video on the Myanmar YouTube channel (D-081): Burmese title and description; the
     // subtitles are burned in, and the English chapter times do not fit the Burmese voice, so neither is added
     writeFileSync(join(dir, "title.txt"), `${(s.myTitle || s.title || view.requestId).slice(0, 100)}\n`, "utf8");
@@ -184,7 +193,7 @@ export function buildPackage(dataDir: string, view: ReviewView, opts: { realisti
     const myThumb = join(content, "drafts", `${view.requestId}.my.thumb.jpg`);
     if (existsSync(myThumb)) copyFileSync(myThumb, join(dir, "thumbnail.jpg"));
   }
-  if (view.platform === "youtube" || view.platform === "youtube_shorts") {
+  if (!isExternal(view) && (view.platform === "youtube" || view.platform === "youtube_shorts")) {
     writeFileSync(join(dir, "title.txt"), `${(s.title || view.requestId).slice(0, 100)}\n`, "utf8");
     const board = boardInfo(dataDir, view.requestId);
     const timeline = timelineInfo(dataDir, view.requestId);

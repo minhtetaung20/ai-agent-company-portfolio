@@ -97,7 +97,7 @@ import { notifyState, notifyWatcher, queueNotice, type NotifyFetch } from "./not
 import { phoneReviewLoop } from "./phone-review.ts";
 import { credentialsFromEnv, publishLoop, publishSetupLines, publishStatus, readPublishSettings } from "./publish.ts";
 import { statusText, writeActivity } from "./activity.ts";
-import { aiAtlasIntake } from "./ai-atlas.ts";
+import { allReadyIntake } from "./ai-atlas.ts";
 import { probeOnline, setOnline, type Probe } from "./net.ts";
 import { spawn } from "node:child_process";
 import type { Channel } from "./channels.ts";
@@ -445,7 +445,7 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
   const intake = (): void => {
     void exclusive(() => {
       try {
-        aiAtlasIntake(dirname(filePath), now());
+        allReadyIntake(dirname(filePath), now());
       } catch (error) {
         recordError(filePath, "ai atlas intake", error, now());
       }

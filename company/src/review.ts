@@ -11,9 +11,9 @@ import { join } from "node:path";
 import { addLesson, LESSON_AREAS, setLessonActive, type LessonArea } from "./lessons.ts";
 import { readScriptLog } from "./script-desk.ts";
 import { buildPackage, captionFor, scriptSections } from "./packages.ts";
-import { channelDir, channelOf, CHANNELS, packageDirFor, sourceDirFor, type Channel } from "./channels.ts";
+import { channelDir, channelOf, CHANNELS, isExternal, packageDirFor, sourceDirFor, type Channel } from "./channels.ts";
 
-export { channelDir, channelOf, CHANNELS, packageDirFor, sourceDirFor, type Channel };
+export { channelDir, channelOf, CHANNELS, isExternal, packageDirFor, sourceDirFor, type Channel };
 
 export const PLATFORMS = { tiktok: "TikTok", youtube_shorts: "YouTube Shorts", youtube: "YouTube", youtube_my: "YouTube (Myanmar)", facebook: "Facebook" } as const;
 
@@ -30,6 +30,8 @@ export type ReviewPackage = {
   checks: string[];
   createdAt: string;
   channel?: Channel; // missing = battle-atlas
+  source?: "ready"; // a finished video from content/<channel>/ready (made outside the company, D-081)
+  title?: string; // YouTube title for such a video
 };
 
 const SCRIPT_AREAS: LessonArea[] = ["script", "facts", "subtitles", "caption", "length", "other"];
@@ -140,7 +142,7 @@ export function withdrawWaiting(dataDir: string, requestId: string, reason: stri
 }
 
 // Sends a finished video to the owner for review.
-export function createPackage(dataDir: string, input: { requestId: string; platform: string; publishAt: string; caption: string; checks?: string[]; channel?: Channel; video?: string }, now = new Date()): ReviewView {
+export function createPackage(dataDir: string, input: { requestId: string; platform: string; publishAt: string; caption: string; checks?: string[]; channel?: Channel; video?: string; source?: "ready"; title?: string }, now = new Date()): ReviewView {
   if (!ID.test(input.requestId)) throw new ReviewError("Bad video id.");
   if (!Object.hasOwn(PLATFORMS, input.platform)) throw new ReviewError("Pick a platform.");
   if (!JST.test(input.publishAt) || Number.isNaN(jstToMs(input.publishAt))) throw new ReviewError("The posting time must be a date and time.");
@@ -150,9 +152,10 @@ export function createPackage(dataDir: string, input: { requestId: string; platf
   const channel: Channel = input.channel === "ai-atlas" ? "ai-atlas" : "battle-atlas";
   // the Facebook and Myanmar YouTube versions are the Burmese one (playbook section 1, D-081)
   const burmese = input.platform === "facebook" || input.platform === "youtube_my";
-  const video = channel === "ai-atlas" ? (input.video ?? "") : burmese ? `${input.requestId}.my.mp4` : `${input.requestId}.mp4`;
-  if (channel === "ai-atlas" && !/^[\w .()-]{1,120}\.mp4$/.test(video)) throw new ReviewError("Bad video file name.");
-  const file = join(sourceDirFor(dataDir, { channel }), video);
+  const external = channel === "ai-atlas" || input.source === "ready";
+  const video = external ? (input.video ?? "") : burmese ? `${input.requestId}.my.mp4` : `${input.requestId}.mp4`;
+  if (external && !/^[\w .()-]{1,120}\.mp4$/.test(video)) throw new ReviewError("Bad video file name.");
+  const file = join(sourceDirFor(dataDir, { channel, ...(external ? { source: "ready" } : {}) }), video);
   if (!existsSync(file)) throw new ReviewError(burmese ? "Make the Burmese draft video first." : "Make the draft video first.");
   const views = reviewViews(dataDir, now);
   if (views.some((v) => v.requestId === input.requestId && v.platform === input.platform && v.status === "waiting")) throw new ReviewError("This video is already waiting for review on that platform.");
@@ -167,6 +170,8 @@ export function createPackage(dataDir: string, input: { requestId: string; platf
     checks: (input.checks ?? []).slice(0, 20).map((c) => c.slice(0, 200)),
     createdAt: now.toISOString(),
     ...(channel === "ai-atlas" ? { channel } : {}),
+    ...(input.source === "ready" ? { source: "ready" as const } : {}),
+    ...(input.title ? { title: input.title.replace(/[\r\n<>]/g, " ").trim().slice(0, 100) } : {}),
   };
   append(dataDir, { type: "package", ...pkg });
   return reviewViews(dataDir, now).find((v) => v.id === pkg.id)!;
@@ -265,8 +270,28 @@ export function reviewSummary(dataDir: string, now = new Date()): { waiting: num
 // ---- automatic review packages (the daily run) ----
 
 // Caption and hashtags from the written script package, per platform (Burmese on Facebook).
+// A clip is posted as a numbered series (D-081, from the owner's Dec 4 report: "Part 1/4", "Part 2/4" grew the
+// Facebook page tenfold): its caption starts with "Part N/M" ("အပိုင်း N/M" in Burmese).
+export function partLabel(dataDir: string, requestId: string, platform: string): string {
+  const m = /^(.+)-c(\d+)$/.exec(requestId);
+  if (m === null) return "";
+  let total = 0;
+  try {
+    const parent = JSON.parse(readFileSync(join(channelDir(dataDir), "studio", `${m[1]}.json`), "utf8")) as { clips?: unknown[] };
+    total = Array.isArray(parent.clips) ? parent.clips.length : 0;
+  } catch {
+    total = 0;
+  }
+  const n = Number(m[2]);
+  const of = total >= n ? `/${total}` : "";
+  return platform === "facebook" || platform === "youtube_my" ? `အပိုင်း ${n}${of}` : `Part ${n}${of}`;
+}
+
 export function scriptCaption(dataDir: string, requestId: string, platform = "tiktok"): string {
-  return captionFor(platform, scriptSections(dataDir, requestId));
+  const caption = captionFor(platform, scriptSections(dataDir, requestId));
+  const part = partLabel(dataDir, requestId, platform);
+  if (part === "" || caption.startsWith(part)) return caption;
+  return caption === "" ? part : `${part} · ${caption}`;
 }
 
 // Posting slot: the first day whose review evening (the day before, ready by 18:00) is still ahead, at the

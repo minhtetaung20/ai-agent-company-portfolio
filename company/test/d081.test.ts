@@ -7,14 +7,14 @@ import { join } from "node:path";
 import { afterEach, test } from "node:test";
 
 import { clearBusy, collectActivity, setBusy, statusText, writeActivity } from "../src/activity.ts";
-import { aiAtlasIntake } from "../src/ai-atlas.ts";
+import { aiAtlasIntake, readyIntake } from "../src/ai-atlas.ts";
 import { isNetworkError, netState, probeOnline, resetNet, setOnline } from "../src/net.ts";
 import { queueNotice, sendPending } from "../src/notify.ts";
 import { buildPackage } from "../src/packages.ts";
 import { handleUpdates, type Bot } from "../src/phone-review.ts";
 import { credentialsFromEnv, publishRows, publishStep, targetOf, type HttpFetch } from "../src/publish.ts";
 import { slotsFor } from "../src/release-plan.ts";
-import { createPackage, decide, reviewViews, undoDecision } from "../src/review.ts";
+import { createPackage, decide, partLabel, reviewViews, scriptCaption, undoDecision } from "../src/review.ts";
 import { releaseGate } from "../src/rules.ts";
 import { loadRules } from "../src/rules.ts";
 import { resetTikTokCache } from "../src/tiktok.ts";
@@ -326,4 +326,51 @@ test("scripts: tray light, TikTok and Myanmar sign-ins, offline night run, netwo
   assert.match(daily, /if \(-not \$quick\) \{[\s\S]*make-draft\.ps1[\s\S]*exit 0/, "offline: draw drafts, write scripts later");
   assert.match(daily, /Set-Busy "Writing scripts"/);
   assert.match(read("scripts/install-daily-task.ps1"), /EventID=10000/);
+});
+
+test("Battle Atlas ready folder: a finished video goes to review for the platforms and time in its .txt, with its own title", () => {
+  const { dir, data, content } = setup();
+  try {
+    const ready = join(content, "ready");
+    mkdirSync(ready, { recursive: true });
+    const old = new Date(NOW.getTime() - 10 * 60_000);
+    for (const [name, header] of [["Facebook_Ansi4_MY", "Post: 2026-12-05 21:30\nPlatform: facebook"], ["TikTok_Ansi3_EN", "Platform: tiktok"], ["Ansi long", "Platform: youtube, youtube_my\nPost: 2026-12-06 23:00\nTitle: The Siege of Ansi"], ["nowhere", ""]] as const) {
+      writeFileSync(join(ready, `${name}.mp4`), Buffer.alloc(300, 1));
+      utimesSync(join(ready, `${name}.mp4`), old, old);
+      writeFileSync(join(ready, `${name}.txt`), `${header}\n${name} caption #history`);
+    }
+    writeFileSync(join(ready, "Ansi long.jpg"), Buffer.from([0xff, 0xd8, 0xff]));
+    const ids = readyIntake(data, "battle-atlas", NOW);
+    assert.equal(ids.length, 4);
+    const views = reviewViews(data, NOW);
+    const at = (rid: string) => views.filter((v) => v.requestId === rid).map((v) => `${v.platform}@${v.publishAt}`).sort();
+    assert.deepEqual(at("ext-facebook-ansi4-my"), ["facebook@2026-12-05T21:30"], "tonight");
+    assert.deepEqual(at("ext-tiktok-ansi3-en"), ["tiktok@2026-12-06T09:00"], "no Post line: the daily TikTok time");
+    assert.deepEqual(at("ext-ansi-long"), ["youtube@2026-12-06T23:00", "youtube_my@2026-12-06T23:00"]);
+    assert.match(readFileSync(join(data, "notify.jsonl"), "utf8"), /Platform: facebook/, "no platform: the owner is asked");
+    const yt = views.find((v) => v.requestId === "ext-ansi-long" && v.platform === "youtube")!;
+    assert.equal(yt.caption, "Ansi long caption #history");
+    decide(data, yt.id, "approved", "", [], NOW);
+    const pkgDir = join(content, "packages", yt.id);
+    assert.equal(readFileSync(join(pkgDir, "title.txt"), "utf8").trim(), "The Siege of Ansi");
+    assert.equal(readFileSync(join(pkgDir, "description.txt"), "utf8").trim(), "Ansi long caption #history");
+    assert.ok(readFileSync(join(pkgDir, "thumbnail.jpg")).length === 3);
+    assert.equal(readFileSync(join(pkgDir, "FINAL.mp4")).length, 300);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("clips are captioned as a numbered series (Part N/M, အပိုင်း N/M in Burmese)", () => {
+  const { dir, data, content } = setup();
+  try {
+    mkdirSync(join(content, "studio"), { recursive: true });
+    writeFileSync(join(content, "studio", "ba-x.json"), JSON.stringify({ clips: [{}, {}, {}, {}] }));
+    assert.equal(partLabel(data, "ba-x-c2", "tiktok"), "Part 2/4");
+    assert.equal(partLabel(data, "ba-x-c2", "facebook"), "အပိုင်း 2/4");
+    assert.equal(partLabel(data, "ba-x", "tiktok"), "");
+    assert.equal(scriptCaption(data, "ba-x-c3", "tiktok"), "Part 3/4", "no script caption: the label alone");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

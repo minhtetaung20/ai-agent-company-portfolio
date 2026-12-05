@@ -17,7 +17,7 @@ import { budgetAllows } from "./budget.ts";
 import { readJsonLines } from "./jsonl.ts";
 import { yenPerDollar } from "./money.ts";
 import { scriptSections, section } from "./packages.ts";
-import { msToJst, type ReviewView } from "./review.ts";
+import { isExternal, msToJst, type ReviewView } from "./review.ts";
 import { parseMicros, promptTokens, reservedMicros } from "./text-run.ts";
 
 export type QcRecord = { type: "qc"; reviewId: string; verdict: "ok" | "check" | "skipped"; notes: string[]; micros: number; time: string };
@@ -47,7 +47,7 @@ export function readQcSettings(dataDir: string): { enabled: boolean; dailyCapUsd
 
 // True while a card should still wait for its check.
 export function qcPending(dataDir: string, view: ReviewView, hasKey: boolean, now: Date): boolean {
-  if (!hasKey || view.channel === "ai-atlas" || !readQcSettings(dataDir).enabled || qcFor(dataDir, view.id) !== undefined) return false;
+  if (!hasKey || isExternal(view) || !readQcSettings(dataDir).enabled || qcFor(dataDir, view.id) !== undefined) return false;
   return now.getTime() - Date.parse(view.createdAt) < WAIT_MS;
 }
 

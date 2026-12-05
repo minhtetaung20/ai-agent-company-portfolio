@@ -15,7 +15,7 @@
 // Log: data/phone-review.jsonl (append-only).
 
 import { clearBusy, setBusy, statusText } from "./activity.ts";
-import { channelOf, packageDirFor, sourceDirFor } from "./channels.ts";
+import { channelOf, isExternal, packageDirFor, sourceDirFor } from "./channels.ts";
 import { netState } from "./net.ts";
 import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -122,7 +122,7 @@ function draftsDir(dataDir: string): string {
 // The phone copy of a review's video, if it was made and fits Telegram's limit.
 export function previewFor(dataDir: string, view: ReviewView): string | undefined {
   // AI Atlas videos are finished, phone-sized files: the video itself is the phone copy
-  const file = view.channel === "ai-atlas" ? join(sourceDirFor(dataDir, view), view.video) : join(draftsDir(dataDir), view.video.replace(/\.mp4$/, ".preview.mp4"));
+  const file = isExternal(view) ? join(sourceDirFor(dataDir, view), view.video) : join(draftsDir(dataDir), view.video.replace(/\.mp4$/, ".preview.mp4"));
   if (!existsSync(file)) return undefined;
   const size = statSync(file).size;
   return size > 0 && size <= TELEGRAM_VIDEO_LIMIT ? file : undefined;
@@ -546,7 +546,7 @@ export function phoneReviewLoop(eventLog: string, token: string | undefined, fet
     if (!netState().online) return; // everything here needs the internet; it waits (D-081)
     // the quality check (D-080): one waiting video at a time, before its card
     if (!checking && extra.apiKey !== undefined && readQcSettings(dataDir).enabled) {
-      const view = reviewViews(dataDir, now()).find((v) => v.status === "waiting" && v.channel !== "ai-atlas" && qcFor(dataDir, v.id) === undefined && now().getTime() - Date.parse(v.createdAt) < 24 * 3600_000);
+      const view = reviewViews(dataDir, now()).find((v) => v.status === "waiting" && !isExternal(v) && qcFor(dataDir, v.id) === undefined && now().getTime() - Date.parse(v.createdAt) < 24 * 3600_000);
       if (view !== undefined) {
         checking = true;
         setBusy("qc", `🔎 Quality check လုပ်နေတယ်: ${view.id}`, "Quality check");

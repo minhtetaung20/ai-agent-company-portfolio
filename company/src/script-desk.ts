@@ -267,7 +267,8 @@ function longPrompt(request: ScriptRequest, role: ScriptRole, earlier: ReadonlyM
       "Task: choose 5 to 7 clips for TikTok and YouTube Shorts, cut from this narration, in story order.",
       "Each clip is a run of consecutive narration lines that tells one complete small story on its own (setup, tension, payoff) and runs 65 to 90 seconds (about 155 to 215 words). Clips do not overlap.",
       "Write each clip on one line: Clip N | lines A-B | hook | title | caption.",
-      "Hook: at most 12 words, spoken before line A so a new viewer understands the clip without the rest; a number, a contrast or a question.",
+      "Hook: at most 12 words, spoken before line A so a new viewer understands the clip without the rest. Lead with the biggest concrete number of that part when there is one (an army size, a distance, a death toll as traditionally cited), else a sharp contrast or question: most Facebook viewers leave at second 5 (owner's report, Dec 4).",
+      "The clips are posted as a numbered series in story order (Part 1/N, Part 2/N...): each clip ends on an open question that the next part answers.",
       "Title: at most 60 characters. Caption: one sentence, no links, no mention of YouTube or 'full video'.",
     ].join("\n");
   }
