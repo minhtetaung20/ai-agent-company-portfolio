@@ -95,7 +95,12 @@ import { readStoryboard, renderStoryboardPage, renderStudioList, studioPaths, ty
 import { placeFrom, weatherWatcher, type WeatherFetch } from "./weather.ts";
 import { notifyState, notifyWatcher, queueNotice, type NotifyFetch } from "./notify.ts";
 import { phoneReviewLoop } from "./phone-review.ts";
-import { credentialsFromEnv, publishLoop, publishStatus } from "./publish.ts";
+import { credentialsFromEnv, publishLoop, publishSetupLines, publishStatus, readPublishSettings } from "./publish.ts";
+import { statusText, writeActivity } from "./activity.ts";
+import { aiAtlasIntake } from "./ai-atlas.ts";
+import { probeOnline, setOnline, type Probe } from "./net.ts";
+import { spawn } from "node:child_process";
+import type { Channel } from "./channels.ts";
 import { insightsLine } from "./insights.ts";
 import { slotsFor } from "./release-plan.ts";
 import { renderPolicyPage } from "./policy-watch.ts";
@@ -115,16 +120,18 @@ import { AnalyticsError, analyticsDue, analyze, parseRetention, parseRetentionCs
 import { renderAnalyticsPage } from "./analytics-page.ts";
 import { InboxError, addComments, decideReply, inboxItems } from "./inbox.ts";
 import { renderInboxPage } from "./inbox-page.ts";
-import { BRAND_SCRIPT, DRAFT_SCRIPT, MapSpecError, PREVIEW_BODY_LIMIT, RENDER_BODY_LIMIT, RENDER_SCRIPT, THUMB_BODY_LIMIT, saveThumbnail, assetFile, draftInfo, recordRenderStatus, listRenders, mapPaths, readMapSpec, renderDraftPage, renderMapPage, saveDraft, savePreview, saveRender, type DraftBoard } from "./map-render.ts";
+import { BADGE_SCRIPT, BRAND_SCRIPT, DRAFT_SCRIPT, MapSpecError, PREVIEW_BODY_LIMIT, RENDER_BODY_LIMIT, RENDER_SCRIPT, THUMB_BODY_LIMIT, saveThumbnail, assetFile, draftInfo, recordRenderStatus, listRenders, mapPaths, readMapSpec, renderDraftPage, renderMapPage, saveDraft, savePreview, saveRender, type DraftBoard } from "./map-render.ts";
 import { talkToChief, type ChiefTurn } from "./chief.ts";
 import { renderChiefPage } from "./chief-page.ts";
 import { MoneyError, addMoney, moneySummary, renderMoneyPage, type MoneySummary } from "./money.ts";
 import { SubscriptionError, changeSubscription, startSubscription, stopSubscription } from "./subscriptions.ts";
 import { liveKey } from "./text-run.ts";
+import { packageDirFor } from "./channels.ts";
 import { dirname, join } from "node:path";
 import type { ApprovalRequest, LogRecord } from "./types.ts";
 
 const SCENE_FILE = fileURLToPath(new URL("../public/office-scene.js", import.meta.url));
+const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const APP_ICON = fileURLToPath(new URL("../../assets/app/app-icon.png", import.meta.url));
 const THREE_MODULE = fileURLToPath(new URL("../node_modules/three/build/three.module.js", import.meta.url));
 const THREE_CORE = fileURLToPath(new URL("../node_modules/three/build/three.core.js", import.meta.url));
@@ -351,6 +358,8 @@ export type OfficeServerOptions = {
   weatherFetch?: WeatherFetch;
   // How phone notices are sent (D-070). Missing means none (tests); the CLI entry passes the platform fetch.
   notifyFetch?: NotifyFetch;
+  // How the internet is checked (D-081). Missing with notifyFetch missing (tests): always online, no checks.
+  probe?: Probe;
 };
 
 export async function startOfficeServer(options: OfficeServerOptions): Promise<RunningOfficeServer> {
@@ -397,9 +406,54 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
     if (key === undefined) return { ok: false, reason: "off", results: [], held: [] };
     return talkToChief({ eventLog: filePath, message, context: companyContext(), today: ownerToday(at), now, live: true, apiKey: key, holdActions: true });
   };
-  // Auto-upload to YouTube and Facebook (D-080): approved videos, scheduled, deleted again on Undo.
-  const publisher = publishLoop(filePath, credentialsFromEnv(env), now);
-  const phoneReview = phoneReviewLoop(filePath, env.CAPY_NOTIFY_TOKEN, options.notifyFetch, now, { ...(liveKey(env) !== undefined ? { apiKey: liveKey(env)! } : {}), askChief });
+  // Auto-upload (D-080, D-081): approved videos, scheduled, deleted again on Undo; TikTok as inbox drafts.
+  const creds = credentialsFromEnv(env);
+  if (creds.tiktok !== undefined && process.platform === "win32") {
+    // TikTok sometimes hands out a new refresh token: keep it in Windows Credential Manager (never in a file)
+    creds.tiktok.save = (channel: Channel, token: string) => {
+      const child = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(REPO_ROOT, "scripts", "store-secret.ps1"), "-Name", channel === "ai-atlas" ? "tiktok-refresh-ai-atlas" : "tiktok-refresh-battle-atlas"], { stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
+      child.on("error", (error) => recordError(filePath, "tiktok token", error, now()));
+      child.stdin.end(token);
+    };
+  }
+  const publisher = publishLoop(filePath, creds, now);
+  const phoneStatus = (): string => statusText(dirname(filePath), publishSetupLines(dirname(filePath), creds, now()), now());
+  const phoneReview = phoneReviewLoop(filePath, env.CAPY_NOTIFY_TOKEN, options.notifyFetch, now, { ...(liveKey(env) !== undefined ? { apiKey: liveKey(env)! } : {}), askChief, status: phoneStatus });
+  // Internet watch (D-081): every minute; when it comes back after a while, the waiting uploads start at once.
+  const netCheck = async (): Promise<void> => {
+    const back = setOnline(await probeOnline(options.probe), now());
+    if (back !== undefined) {
+      if (back >= 10) queueNotice(dirname(filePath), "net", `net-back:${now().toISOString().slice(0, 16)}`, `🌐 Internet ပြန်ရပါပြီ (${back} မိနစ် ပြတ်ခဲ့)။ စောင့်နေတဲ့ upload/message တွေ ဆက်လုပ်နေပါပြီ။`, now());
+      void publisher.tick();
+    }
+  };
+  const watchNet = options.probe !== undefined || options.notifyFetch !== undefined;
+  const netTimer = setInterval(() => void (watchNet ? netCheck() : undefined), 60_000);
+  netTimer.unref();
+  if (watchNet) void netCheck();
+  // Heartbeat for the tray icon and the badge (D-081), and the AI Atlas Myanmar intake (works offline).
+  const beat = (): void => {
+    try {
+      writeActivity(dirname(filePath), now());
+    } catch (error) {
+      recordError(filePath, "activity", error, now());
+    }
+  };
+  beat();
+  const beatTimer = setInterval(beat, 15_000);
+  beatTimer.unref();
+  const intake = (): void => {
+    void exclusive(() => {
+      try {
+        aiAtlasIntake(dirname(filePath), now());
+      } catch (error) {
+        recordError(filePath, "ai atlas intake", error, now());
+      }
+    });
+  };
+  const intakeTimer = setInterval(intake, 5 * 60_000);
+  intakeTimer.unref();
+  setTimeout(intake, 20_000).unref();
   const tokens = new Map<string, StoredToken>();
   const chiefTokens = new Map<string, number>();
   const budgetTokens = new Map<string, number>();
@@ -464,6 +518,9 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
       phoneReview.stop();
       publisher.stop();
       clearInterval(backupTimer);
+      clearInterval(netTimer);
+      clearInterval(beatTimer);
+      clearInterval(intakeTimer);
       server.close((error) => {
         if (error !== undefined) {
           reject(error);
@@ -1570,7 +1627,8 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
     }
     const packageFile = /^\/package\/([a-z0-9][a-z0-9-]{0,59})\/(FINAL\.mp4|caption\.txt|title\.txt|description\.txt|info\.txt|post-steps-my\.txt)$/.exec(url.pathname);
     if (request.method === "GET" && packageFile !== null) {
-      const file = join(dirname(filePath), "..", "..", "content", "battle-atlas", "packages", packageFile[1]!, packageFile[2]!);
+      const pkgView = reviewViews(dataDir, now()).find((v) => v.id === packageFile[1]);
+      const file = join(pkgView !== undefined ? packageDirFor(dataDir, pkgView) : join(dirname(filePath), "..", "..", "content", "battle-atlas", "packages", packageFile[1]!), packageFile[2]!);
       if (!existsSync(file)) {
         send(response, { status: 404, body: officeMessagePage("That file was not found.", "missing") });
         return;
@@ -1813,6 +1871,14 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
       send(response, staticFile(BRAND_SCRIPT));
       return;
     }
+    if (request.method === "GET" && url.pathname === "/status-badge.js") {
+      send(response, staticFile(BADGE_SCRIPT));
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/activity.json") {
+      send(response, { status: 200, body: JSON.stringify(writeActivity(dataDir, now())), contentType: "application/json" });
+      return;
+    }
     const audioAsset = /^\/audio-asset\/([a-z0-9][a-z0-9-]{0,59})\.json$/.exec(url.pathname);
     if (request.method === "GET" && audioAsset !== null) {
       const file = audioAssetFile(audioAsset[1]!);
@@ -1977,7 +2043,7 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
             const parentId = format === "clip" ? board?.parent : format === "long" ? id : undefined;
             const youtubeAt = parentId === undefined ? undefined : views.filter((v) => v.requestId === parentId && v.platform === "youtube").at(-1)?.publishAt;
             const clipCount = parentId === undefined ? undefined : readStoryboard(studioPaths(filePath), parentId)?.clips?.length;
-            const slots = slotsFor({ format, lang: lang === "my" ? "my" : "en", ...(board?.clip ? { clipNumber: board.clip.number } : {}), ...(youtubeAt ? { youtubeAt } : {}), ...(clipCount ? { clipCount } : {}), now: now(), nextDaily: (h, m) => nextSlot(now(), h, m) });
+            const slots = slotsFor({ format, lang: lang === "my" ? "my" : "en", myYoutube: readPublishSettings(dataDir).youtubeMy.enabled, ...(board?.clip ? { clipNumber: board.clip.number } : {}), ...(youtubeAt ? { youtubeAt } : {}), ...(clipCount ? { clipCount } : {}), now: now(), nextDaily: (h, m) => nextSlot(now(), h, m) });
             const seconds = readTimeline(voicePaths(filePath), id)?.totalSeconds ?? board?.totalSeconds ?? 0;
             for (const slot of slots) {
               if (views.some((v) => v.requestId === id && v.platform === slot.platform && v.status === "waiting")) continue;

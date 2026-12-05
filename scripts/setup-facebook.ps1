@@ -7,8 +7,9 @@
 # This script:
 #   1. asks for the App ID, the App Secret and that token (hidden while typing),
 #   2. turns the token into a long-lasting one and finds your Pages,
-#   3. you choose the Battle Atlas Page; its Page token is kept in Windows Credential Manager
-#      ("capy-company/facebook-page-token"); the App Secret and your user token are not kept anywhere,
+#   3. you choose the Battle Atlas Page and the AI Atlas Myanmar Page (D-081; press Enter to skip one); their
+#      Page tokens are kept in Windows Credential Manager ("capy-company/facebook-page-token" and
+#      "capy-company/facebook-page-token-aiatlas"); the App Secret and your user token are not kept anywhere,
 #   4. turns Facebook auto-upload on in company\data\publish-settings.json.
 # Uploads never go to your Story. To take the access back later: Facebook -> Settings -> Business integrations.
 
@@ -57,19 +58,24 @@ $long = $null
 $list = @($pages.data | Where-Object { $_.tasks -contains "CREATE_CONTENT" })
 if ($list.Count -eq 0) { Stop-Setup "No Page where you can post was found. Nothing was saved." }
 for ($i = 0; $i -lt $list.Count; $i++) { Write-Host ("  " + ($i + 1) + ". " + $list[$i].name) }
-$pick = Read-Host "Type the number of the Battle Atlas Page, then Enter"
-$n = 0
-if (-not [int]::TryParse($pick, [ref]$n) -or $n -lt 1 -or $n -gt $list.Count) { Stop-Setup "That is not one of the numbers. Nothing was saved." }
-$page = $list[$n - 1]
-
-Set-CapySecret "facebook-page-token" $page.access_token
-$settingsFile = Join-Path $repo "company\data\publish-settings.json"
-$settings = @{ youtube = @{ enabled = $false }; facebook = @{ enabled = $true; pageId = [string]$page.id } }
-if (Test-Path $settingsFile) {
-  try { $old = Get-Content -Raw $settingsFile | ConvertFrom-Json; if ($old.youtube) { $settings.youtube = @{ enabled = [bool]$old.youtube.enabled } } } catch { }
+function Read-PageNumber([string]$what) {
+  $pick = (Read-Host ("Type the number of the " + $what + " Page (or just Enter to skip), then Enter")).Trim()
+  if ($pick -eq "") { return $null }
+  $n = 0
+  if (-not [int]::TryParse($pick, [ref]$n) -or $n -lt 1 -or $n -gt $list.Count) { Stop-Setup "That is not one of the numbers. Nothing was saved." }
+  return $list[$n - 1]
 }
-($settings | ConvertTo-Json -Depth 3) | Set-Content -Path $settingsFile -Encoding UTF8
+$page = Read-PageNumber "Battle Atlas"
+$aiPage = Read-PageNumber "AI Atlas Myanmar"
+if ($null -eq $page -and $null -eq $aiPage) { Stop-Setup "No Page was chosen. Nothing was saved." }
+if ($null -ne $page -and $null -ne $aiPage -and $page.id -eq $aiPage.id) { Stop-Setup "The same Page was chosen twice. Nothing was saved." }
+
+$fb = @{ enabled = $true }
+if ($null -ne $page) { Set-CapySecret "facebook-page-token" $page.access_token; $fb.pageId = [string]$page.id }
+if ($null -ne $aiPage) { Set-CapySecret "facebook-page-token-aiatlas" $aiPage.access_token; $fb.aiAtlasPageId = [string]$aiPage.id }
+Update-PublishSettings $repo "facebook" $fb
 Write-Host ""
-Write-Host ("Saved. Page: " + $page.name)
+if ($null -ne $page) { Write-Host ("Saved. Battle Atlas Page: " + $page.name) }
+if ($null -ne $aiPage) { Write-Host ("Saved. AI Atlas Myanmar Page: " + $aiPage.name) }
 Write-Host "Facebook auto-upload is on. Open the app again (desktop icon) so the office uses it."
 Read-Host "Press Enter to close" | Out-Null

@@ -81,8 +81,13 @@ $env:OFFICE_PORT = "$port"
 $notifyToken = Get-CapyNotifyToken
 if (-not [string]::IsNullOrWhiteSpace($notifyToken)) { $env:CAPY_NOTIFY_TOKEN = $notifyToken }
 Remove-Variable notifyToken
-# Auto-upload (optional, D-080): YouTube and Facebook sign-ins for this window only.
-foreach ($pair in @(@("youtube-client", "CAPY_YT_CLIENT"), @("youtube-refresh", "CAPY_YT_REFRESH"), @("facebook-page-token", "CAPY_FB_PAGE_TOKEN"))) {
+# Auto-upload (optional, D-080, D-081): YouTube (English and Myanmar channels), the two Facebook Pages and the
+# two TikTok accounts, for this window only.
+$uploadSecrets = @(
+  @("youtube-client", "CAPY_YT_CLIENT"), @("youtube-refresh", "CAPY_YT_REFRESH"), @("youtube-refresh-my", "CAPY_YT_REFRESH_MY"),
+  @("facebook-page-token", "CAPY_FB_PAGE_TOKEN"), @("facebook-page-token-aiatlas", "CAPY_FB_PAGE_TOKEN_AIATLAS"),
+  @("tiktok-client", "CAPY_TT_CLIENT"), @("tiktok-refresh-battle-atlas", "CAPY_TT_REFRESH_BA"), @("tiktok-refresh-ai-atlas", "CAPY_TT_REFRESH_AIA"))
+foreach ($pair in $uploadSecrets) {
   $secret = Get-CapySecret $pair[0]
   if (-not [string]::IsNullOrWhiteSpace($secret)) { Set-Item -Path ("Env:" + $pair[1]) -Value $secret }
 }
@@ -111,6 +116,12 @@ if (-not $Background) {
   $old = Get-OfficeNode
   if ($old) { Stop-Process -Id $old.Id -Force; Start-Sleep -Milliseconds 500 }
 }
+
+# The status light next to the Windows clock (D-081): green working, blue ready, orange offline, red stopped.
+try {
+  $tray = Join-Path $PSScriptRoot "status-tray.ps1"
+  if (Test-Path $tray) { Start-Process powershell.exe -WindowStyle Hidden -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-STA", "-WindowStyle", "Hidden", "-File", "`"$tray`"") }
+} catch { Write-RunLog "status light did not start" }
 
 $ErrorActionPreference = "Continue"
 $first = $true
@@ -143,9 +154,7 @@ try {
   Remove-Item Env:TEXT_RUN_MODE -ErrorAction SilentlyContinue
   Remove-Item Env:OFFICE_PORT -ErrorAction SilentlyContinue
   Remove-Item Env:CAPY_NOTIFY_TOKEN -ErrorAction SilentlyContinue
-  Remove-Item Env:CAPY_YT_CLIENT -ErrorAction SilentlyContinue
-  Remove-Item Env:CAPY_YT_REFRESH -ErrorAction SilentlyContinue
-  Remove-Item Env:CAPY_FB_PAGE_TOKEN -ErrorAction SilentlyContinue
+  foreach ($pair in $uploadSecrets) { Remove-Item ("Env:" + $pair[1]) -ErrorAction SilentlyContinue }
   Remove-Item Env:OFFICE_LAT -ErrorAction SilentlyContinue
   Remove-Item Env:OFFICE_LON -ErrorAction SilentlyContinue
 }

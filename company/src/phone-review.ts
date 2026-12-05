@@ -14,6 +14,9 @@
 // - Nothing is posted. Video files larger than Telegram's 50 MB bot limit are not sent (text card only).
 // Log: data/phone-review.jsonl (append-only).
 
+import { clearBusy, setBusy, statusText } from "./activity.ts";
+import { channelOf, packageDirFor, sourceDirFor } from "./channels.ts";
+import { netState } from "./net.ts";
 import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -49,7 +52,11 @@ const AREA_LABEL: Record<string, string> = {
   other: "Other / အခြား",
 };
 
-const PLATFORM_NAME: Record<string, string> = { tiktok: "TikTok", youtube: "YouTube Shorts", facebook: "Facebook", instagram: "Instagram" };
+const PLATFORM_NAME: Record<string, string> = { tiktok: "TikTok", youtube: "YouTube", youtube_shorts: "YouTube Shorts", youtube_my: "YouTube (မြန်မာ)", facebook: "Facebook", instagram: "Instagram" };
+function where(view: ReviewView): string {
+  const name = PLATFORM_NAME[view.platform] ?? view.platform;
+  return view.channel === "ai-atlas" ? `AI Atlas Myanmar · ${name}` : name;
+}
 
 function logFile(dataDir: string): string {
   return join(dataDir, "phone-review.jsonl");
@@ -113,7 +120,8 @@ function draftsDir(dataDir: string): string {
 
 // The phone copy of a review's video, if it was made and fits Telegram's limit.
 export function previewFor(dataDir: string, view: ReviewView): string | undefined {
-  const file = join(draftsDir(dataDir), view.video.replace(/\.mp4$/, ".preview.mp4"));
+  // AI Atlas videos are finished, phone-sized files: the video itself is the phone copy
+  const file = view.channel === "ai-atlas" ? join(sourceDirFor(dataDir, view), view.video) : join(draftsDir(dataDir), view.video.replace(/\.mp4$/, ".preview.mp4"));
   if (!existsSync(file)) return undefined;
   const size = statSync(file).size;
   return size > 0 && size <= TELEGRAM_VIDEO_LIMIT ? file : undefined;
@@ -122,7 +130,7 @@ export function previewFor(dataDir: string, view: ReviewView): string | undefine
 function cardText(view: ReviewView, dataDir?: string): string {
   const qc = dataDir !== undefined ? qcLine(dataDir, view.id) : "";
   const lines = [
-    `📋 Review: ${view.requestId} (${PLATFORM_NAME[view.platform] ?? view.platform})`,
+    `📋 Review: ${view.requestId} (${where(view)})`,
     `တင်မယ့်အချိန်: ${view.publishAt.replace("T", " ")}`,
     `စစ်ရမယ့်နောက်ဆုံးအချိန်: ${view.dueAt.replace("T", " ")}`,
     "",
@@ -213,10 +221,13 @@ type Update = {
 
 // Money from the phone (D-076): reading receipt pictures needs the file download and, for the paid reading,
 // the live text key. Both are optional; without them only typed money lines work.
-export type MoneyTools = { getFile?: FileGet; apiKey?: string; transport?: AnthropicTransport; askChief?: AskChief };
+export type MoneyTools = { getFile?: FileGet; apiKey?: string; transport?: AnthropicTransport; askChief?: AskChief; status?: () => string };
+
+// "status" (or /status, "အခြေအနေ") on the phone: what the company is doing now (D-081).
+export const STATUS_WORDS = /^\s*\/?(status|အခြေအနေ|ဘာလုပ်နေလဲ)\s*[?？]?\s*$/i;
 
 function packageText(view: ReviewView, dataDir: string): string {
-  const dir = join(dataDir, "..", "..", "content", "battle-atlas", "packages", view.id);
+  const dir = packageDirFor(dataDir, view);
   const read = (name: string): string => {
     try {
       return readFileSync(join(dir, name), "utf8").trim();
@@ -225,7 +236,7 @@ function packageText(view: ReviewView, dataDir: string): string {
     }
   };
   const parts = [
-    `📦 Post package: ${view.requestId} (${PLATFORM_NAME[view.platform] ?? view.platform}) — ${view.publishAt.replace("T", " ")}`,
+    `📦 Post package: ${view.requestId} (${where(view)}) — ${view.publishAt.replace("T", " ")}`,
     "",
     "Caption (copy):",
     read("caption.txt") || view.caption,
@@ -240,15 +251,15 @@ function packageText(view: ReviewView, dataDir: string): string {
 // The full-quality file to post from the phone, sent as a document so Telegram keeps it as it is (D-075).
 // Bots can send at most 50 MB; a larger file (a 16:9 long video) is posted from the laptop.
 export async function sendPostFile(dataDir: string, bot: Bot, chatId: string, view: ReviewView): Promise<"sent" | "too-large" | "missing"> {
-  const file = join(dataDir, "..", "..", "content", "battle-atlas", "packages", view.id, "FINAL.mp4");
+  const file = join(packageDirFor(dataDir, view), "FINAL.mp4");
   if (!existsSync(file)) return "missing";
   if (statSync(file).size > TELEGRAM_VIDEO_LIMIT) {
-    await bot("sendMessage", { chat_id: chatId, text: `💻 ဒီ video (${Math.round(statSync(file).size / 1e6)} MB) က Telegram ကနေ ပို့လို့ရတာထက် ကြီးလို့ laptop ကနေ တင်ပါ:\ncontent/battle-atlas/packages/${view.id}/FINAL.mp4` });
+    await bot("sendMessage", { chat_id: chatId, text: `💻 ဒီ video (${Math.round(statSync(file).size / 1e6)} MB) က Telegram ကနေ ပို့လို့ရတာထက် ကြီးလို့ laptop ကနေ တင်ပါ:\ncontent/${channelOf(view)}/packages/${view.id}/FINAL.mp4` });
     return "too-large";
   }
   const form = new FormData();
   form.set("chat_id", chatId);
-  form.set("caption", `📤 ${view.requestId} (${PLATFORM_NAME[view.platform] ?? view.platform}) — post တင်ရန် ဖိုင် (1080p)`);
+  form.set("caption", `📤 ${view.requestId} (${where(view)}) — post တင်ရန် ဖိုင် (1080p)`);
   form.set("document", new Blob([readFileSync(file)], { type: "video/mp4" }), `${view.requestId}-${view.platform}.mp4`);
   const reply = await bot("sendDocument", form, AbortSignal.timeout(10 * 60_000));
   return reply.ok ? "sent" : "missing";
@@ -395,7 +406,9 @@ export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[
       if (pending === undefined) {
         // Not a reject reason: a money line, a receipt picture, or an ordinary message (ignored).
         try {
-          if (typeof m.text === "string") {
+          if (typeof m.text === "string" && STATUS_WORDS.test(m.text)) {
+            await bot("sendMessage", { chat_id: owner, text: money.status?.() ?? statusText(dataDir, [], now) });
+          } else if (typeof m.text === "string") {
             const handled = await handleMoneyText(eventLog, bot, owner, m.text, now);
             // anything else goes to the Chief (D-079); commands like /start are not
             if (!handled && money.askChief !== undefined && m.text.trim() !== "" && !m.text.trim().startsWith("/")) await handleChiefText(eventLog, bot, owner, m.text, money.askChief, now);
@@ -438,21 +451,23 @@ export function savedOffset(dataDir: string): number {
 
 // Runs inside the office: long-polls Telegram for button presses (about one call every 25 seconds) and sends
 // cards for new reviews every minute. Stops with the office.
-export function phoneReviewLoop(eventLog: string, token: string | undefined, fetchImpl: NotifyFetch | undefined, now: () => Date, extra: { apiKey?: string; askChief?: AskChief } = {}): { stop: () => void } {
+export function phoneReviewLoop(eventLog: string, token: string | undefined, fetchImpl: NotifyFetch | undefined, now: () => Date, extra: { apiKey?: string; askChief?: AskChief; status?: () => string } = {}): { stop: () => void } {
   const dataDir = dirname(eventLog);
   if (readNotifySettings(dataDir) === null || !validToken(token) || fetchImpl === undefined) return { stop: () => undefined };
   const bot = makeBot(token, fetchImpl);
-  const money: MoneyTools = { getFile: makeFileGet(token, fetchImpl), ...(extra.apiKey !== undefined ? { apiKey: extra.apiKey } : {}), ...(extra.askChief !== undefined ? { askChief: extra.askChief } : {}) };
+  const money: MoneyTools = { getFile: makeFileGet(token, fetchImpl), ...(extra.apiKey !== undefined ? { apiKey: extra.apiKey } : {}), ...(extra.askChief !== undefined ? { askChief: extra.askChief } : {}), ...(extra.status !== undefined ? { status: extra.status } : {}) };
   let running = true;
   const controller = new AbortController();
   let checking = false;
   const cardTimer = setInterval(() => {
+    if (!netState().online) return; // everything here needs the internet; it waits (D-081)
     // the quality check (D-080): one waiting video at a time, before its card
     if (!checking && extra.apiKey !== undefined && readQcSettings(dataDir).enabled) {
-      const view = reviewViews(dataDir, now()).find((v) => v.status === "waiting" && qcFor(dataDir, v.id) === undefined && now().getTime() - Date.parse(v.createdAt) < 24 * 3600_000);
+      const view = reviewViews(dataDir, now()).find((v) => v.status === "waiting" && v.channel !== "ai-atlas" && qcFor(dataDir, v.id) === undefined && now().getTime() - Date.parse(v.createdAt) < 24 * 3600_000);
       if (view !== undefined) {
         checking = true;
-        void runQc(eventLog, view, { apiKey: extra.apiKey, now: now() }).catch((error: unknown) => recordError(eventLog, "quality check", error, now())).finally(() => { checking = false; });
+        setBusy("qc", `🔎 Quality check လုပ်နေတယ်: ${view.id}`, "Quality check");
+        void runQc(eventLog, view, { apiKey: extra.apiKey, now: now() }).catch((error: unknown) => recordError(eventLog, "quality check", error, now())).finally(() => { checking = false; clearBusy("qc"); });
       }
     }
     void sendCards(eventLog, bot, now(), extra.apiKey !== undefined).catch((error: unknown) => recordError(eventLog, "phone review", error, now()));

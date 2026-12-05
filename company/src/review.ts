@@ -11,8 +11,13 @@ import { join } from "node:path";
 import { addLesson, LESSON_AREAS, setLessonActive, type LessonArea } from "./lessons.ts";
 import { readScriptLog } from "./script-desk.ts";
 import { buildPackage, captionFor, scriptSections } from "./packages.ts";
+import { channelDir, channelOf, CHANNELS, packageDirFor, sourceDirFor, type Channel } from "./channels.ts";
 
-export const PLATFORMS = { tiktok: "TikTok", youtube_shorts: "YouTube Shorts", youtube: "YouTube", facebook: "Facebook" } as const;
+export { channelDir, channelOf, CHANNELS, packageDirFor, sourceDirFor, type Channel };
+
+export const PLATFORMS = { tiktok: "TikTok", youtube_shorts: "YouTube Shorts", youtube: "YouTube", youtube_my: "YouTube (Myanmar)", facebook: "Facebook" } as const;
+
+
 export type Platform = keyof typeof PLATFORMS;
 
 export type ReviewPackage = {
@@ -20,10 +25,11 @@ export type ReviewPackage = {
   requestId: string;
   platform: Platform;
   publishAt: string; // Japan time, YYYY-MM-DDTHH:MM
-  video: string; // file name in content/battle-atlas/drafts
+  video: string; // file name in content/battle-atlas/drafts (content/ai-atlas/ready for AI Atlas Myanmar)
   caption: string;
   checks: string[];
   createdAt: string;
+  channel?: Channel; // missing = battle-atlas
 };
 
 const SCRIPT_AREAS: LessonArea[] = ["script", "facts", "subtitles", "caption", "length", "other"];
@@ -61,6 +67,8 @@ export function reviewsFile(dataDir: string): string {
 export function draftsDir(dataDir: string): string {
   return join(dataDir, "..", "..", "content", "battle-atlas", "drafts");
 }
+
+
 
 function readRecords(dataDir: string): ReviewRecord[] {
   const file = reviewsFile(dataDir);
@@ -132,17 +140,20 @@ export function withdrawWaiting(dataDir: string, requestId: string, reason: stri
 }
 
 // Sends a finished video to the owner for review.
-export function createPackage(dataDir: string, input: { requestId: string; platform: string; publishAt: string; caption: string; checks?: string[] }, now = new Date()): ReviewView {
+export function createPackage(dataDir: string, input: { requestId: string; platform: string; publishAt: string; caption: string; checks?: string[]; channel?: Channel; video?: string }, now = new Date()): ReviewView {
   if (!ID.test(input.requestId)) throw new ReviewError("Bad video id.");
   if (!Object.hasOwn(PLATFORMS, input.platform)) throw new ReviewError("Pick a platform.");
   if (!JST.test(input.publishAt) || Number.isNaN(jstToMs(input.publishAt))) throw new ReviewError("The posting time must be a date and time.");
   if (jstToMs(input.publishAt) <= now.getTime()) throw new ReviewError("The posting time must be in the future.");
   const caption = input.caption.replace(/\r/g, "").trim();
   if (caption.length > 2200) throw new ReviewError("The caption is too long (at most 2,200 characters).");
-  // the Facebook version is the Burmese one (playbook section 1)
-  const video = input.platform === "facebook" ? `${input.requestId}.my.mp4` : `${input.requestId}.mp4`;
-  const file = join(draftsDir(dataDir), video);
-  if (!existsSync(file)) throw new ReviewError(input.platform === "facebook" ? "Make the Burmese draft video first." : "Make the draft video first.");
+  const channel: Channel = input.channel === "ai-atlas" ? "ai-atlas" : "battle-atlas";
+  // the Facebook and Myanmar YouTube versions are the Burmese one (playbook section 1, D-081)
+  const burmese = input.platform === "facebook" || input.platform === "youtube_my";
+  const video = channel === "ai-atlas" ? (input.video ?? "") : burmese ? `${input.requestId}.my.mp4` : `${input.requestId}.mp4`;
+  if (channel === "ai-atlas" && !/^[\w .()-]{1,120}\.mp4$/.test(video)) throw new ReviewError("Bad video file name.");
+  const file = join(sourceDirFor(dataDir, { channel }), video);
+  if (!existsSync(file)) throw new ReviewError(burmese ? "Make the Burmese draft video first." : "Make the draft video first.");
   const views = reviewViews(dataDir, now);
   if (views.some((v) => v.requestId === input.requestId && v.platform === input.platform && v.status === "waiting")) throw new ReviewError("This video is already waiting for review on that platform.");
   const n = views.filter((v) => v.requestId === input.requestId).length + 1;
@@ -155,6 +166,7 @@ export function createPackage(dataDir: string, input: { requestId: string; platf
     caption,
     checks: (input.checks ?? []).slice(0, 20).map((c) => c.slice(0, 200)),
     createdAt: now.toISOString(),
+    ...(channel === "ai-atlas" ? { channel } : {}),
   };
   append(dataDir, { type: "package", ...pkg });
   return reviewViews(dataDir, now).find((v) => v.id === pkg.id)!;
@@ -234,7 +246,7 @@ function writeRevision(dataDir: string, requestId: string, reason: string): stri
 export function videoFile(dataDir: string, id: string): string | undefined {
   const view = reviewViews(dataDir).find((v) => v.id === id);
   if (view === undefined) return undefined;
-  const file = join(draftsDir(dataDir), view.video);
+  const file = join(sourceDirFor(dataDir, view), view.video);
   return existsSync(file) && statSync(file).isFile() ? file : undefined;
 }
 

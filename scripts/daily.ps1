@@ -17,6 +17,13 @@ New-Item -ItemType Directory -Force $runs | Out-Null
 $day = (Get-Date).ToString("yyyy-MM-dd")
 $doneMark = Join-Path $runs "$day.done"
 
+# What the night run is doing now, for the status light, the office badge and the phone (D-081).
+$busyDir = Join-Path $repo "company\data\busy"
+function Set-Busy([string]$label) {
+  try { New-Item -ItemType Directory -Force $busyDir | Out-Null; Set-Content -Path (Join-Path $busyDir "daily.txt") -Value $label -Encoding UTF8 } catch { }
+}
+function Clear-Busy { Remove-Item (Join-Path $busyDir "daily.txt") -ErrorAction SilentlyContinue }
+
 function Send-Notice([string]$what) {
   # Phone notice (only if set up). Never fails the run.
   try {
@@ -43,7 +50,13 @@ if ($Unattended) {
   # Quick internet check first, so a check while the phone is away ends at once (no log, no notice).
   $quick = $false
   try { $quick = (Test-NetConnection -ComputerName "api.anthropic.com" -Port 443 -InformationLevel Quiet -WarningAction SilentlyContinue) } catch { }
-  if (-not $quick) { exit 0 }
+  if (-not $quick) {
+    # No internet (D-081): do the work that needs none. A draft video that is ready to be drawn is drawn now
+    # (make-draft does nothing if none is waiting or one is already drawing). Writing scripts waits for the
+    # internet; the next check (every 30 minutes, and as soon as Windows connects to a network) runs it.
+    Start-Process powershell.exe -WindowStyle Hidden -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "make-draft.ps1"), "-Quiet")
+    exit 0
+  }
   Start-Transcript -Path (Join-Path $runs "$day.log") -Append | Out-Null
   # Keep the laptop awake (not the screen) while this window works; normal sleep returns when it closes.
   Add-Type -Namespace Win32 -Name Power -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint esFlags);'
@@ -88,26 +101,32 @@ Remove-Variable notifyToken
 $ErrorActionPreference = "Continue"
 $failed = $false
 try {
+  Set-Busy "Planning today's videos"
   & node --experimental-strip-types (Join-Path $repo "company\src\daily.ts") plan 2>&1 | ForEach-Object {
     if ("$_" -notmatch "ExperimentalWarning|trace-warnings") { Write-Host $_ }
   }
   if ($LASTEXITCODE -ne 0) { $failed = $true }
+  Set-Busy "Writing scripts"
   & node --experimental-strip-types (Join-Path $repo "company\src\script-desk.ts") run-pending 2>&1 | ForEach-Object {
     if ("$_" -notmatch "ExperimentalWarning|trace-warnings") { Write-Host $_ }
   }
   if ($LASTEXITCODE -ne 0) { $failed = $true }
+  Set-Busy "Making storyboards"
   & node --experimental-strip-types (Join-Path $repo "company\src\video-studio.ts") mock-all 2>&1 | ForEach-Object {
     if ("$_" -notmatch "ExperimentalWarning|trace-warnings") { Write-Host $_ }
   }
   if ($LASTEXITCODE -ne 0) { $failed = $true }
+  Set-Busy "Planning maps"
   & node --experimental-strip-types (Join-Path $repo "company\src\map-planner.ts") plan-all 2>&1 | ForEach-Object {
     if ("$_" -notmatch "ExperimentalWarning|trace-warnings") { Write-Host $_ }
   }
   if ($LASTEXITCODE -ne 0) { $failed = $true }
+  Set-Busy "Making voices"
   & node --experimental-strip-types (Join-Path $repo "company\src\voice.ts") make-missing windows 2>&1 | ForEach-Object {
     if ("$_" -notmatch "ExperimentalWarning|trace-warnings") { Write-Host $_ }
   }
   if ($LASTEXITCODE -ne 0) { $failed = $true }
+  Set-Busy "Checking analytics, policy news and reports"
   & node --experimental-strip-types (Join-Path $repo "company\src\analytics.ts") due 2>&1 | ForEach-Object {
     if ("$_" -notmatch "ExperimentalWarning|trace-warnings") { Write-Host $_ }
   }
@@ -121,6 +140,7 @@ try {
   }
   if ($LASTEXITCODE -ne 0) { $failed = $true }
 } finally {
+  Clear-Busy
   Remove-Item Env:CAPY_TEXT_RUN_KEY -ErrorAction SilentlyContinue
   Remove-Item Env:TEXT_RUN_MODE -ErrorAction SilentlyContinue
   Write-Host "Finished. The key was removed from this window."

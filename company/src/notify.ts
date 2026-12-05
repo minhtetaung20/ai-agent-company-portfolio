@@ -12,6 +12,7 @@
 //   (held until morning), and dropped after 3 failed tries. Off until the owner sets it up.
 // Append-only log: data/notify.jsonl.
 
+import { isNetworkError, netState, setOnline } from "./net.ts";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -23,7 +24,7 @@ import { recentErrors, recordError } from "./health.ts";
 import { readJsonLines } from "./jsonl.ts";
 import { jstToMs, msToJst, reviewViews } from "./review.ts";
 
-export const NOTICE_KINDS = ["review_ready", "review_reminder", "review_overdue", "analytics_due", "errors", "budget", "daily_done", "daily_failed", "daily_missed", "review_blocked", "posted", "qc", "insights", "policy", "test"] as const;
+export const NOTICE_KINDS = ["review_ready", "review_reminder", "review_overdue", "analytics_due", "errors", "budget", "daily_done", "daily_failed", "daily_missed", "review_blocked", "posted", "qc", "insights", "policy", "net", "tiktok", "test"] as const;
 export type NoticeKind = (typeof NOTICE_KINDS)[number];
 
 type Queued = { type: "queued"; id: string; kind: NoticeKind; key: string; text: string; time: string };
@@ -191,6 +192,7 @@ export async function sendPending(eventLog: string, token: string | undefined, f
   const waiting = all.filter((r): r is Queued => r.type === "queued" && !sentIds.has(r.id) && (tries.get(r.id) ?? 0) < MAX_TRIES);
   if (waiting.length === 0) return { sent: 0, failed: 0, held: 0 };
   if (options.ignoreQuiet !== true && quietNow(now)) return { sent: 0, failed: 0, held: waiting.length, reason: "quiet hours" };
+  if (!netState().online) return { sent: 0, failed: 0, held: waiting.length, reason: "offline" }; // kept until the internet is back (D-081)
 
   const hourAgo = now.getTime() - 3600 * 1000;
   let budget = MAX_PER_HOUR - all.filter((r) => r.type === "sent" && Date.parse(r.time) >= hourAgo).length;
@@ -212,7 +214,12 @@ export async function sendPending(eventLog: string, token: string | undefined, f
         budget -= 1;
         continue;
       }
-    } catch {
+    } catch (error) {
+      // no internet: keep every notice for later without using up its tries (D-081)
+      if (isNetworkError(error)) {
+        setOnline(false, now);
+        break;
+      }
       status = 0; // network error; the message (which may hold the address) is not kept
     }
     appendFileSync(notifyFile(dataDir), `${JSON.stringify({ type: "failed", id: notice.id, status, time: now.toISOString() } satisfies Failed)}\n`, "utf8");

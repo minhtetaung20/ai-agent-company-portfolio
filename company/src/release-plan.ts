@@ -12,6 +12,7 @@ import { jstToMs, msToJst, reviewDeadlines } from "./review.ts";
 export const RELEASE = {
   youtubeLong: { weekday: 0, hour: 23, minute: 0 },
   facebookLong: { daysAfter: 3, hour: 21, minute: 30 },
+  youtubeMyLong: { daysAfter: 3, hour: 20, minute: 0 }, // Myanmar YouTube channel (D-081): 17:30 Myanmar time
   tiktokClip: { hour: 9, minute: 0 },
   shortsClip: { daysAfter: [2, 4, 6], hour: 7, minute: 0 },
 } as const;
@@ -59,26 +60,29 @@ export function notBefore(slot: string, now: Date): string {
   return s;
 }
 
-export type LongRelease = { youtube: string; facebook: string; tiktok: string[]; shorts: string[] };
+export type LongRelease = { youtube: string; facebook: string; youtubeMy: string; tiktok: string[]; shorts: string[] };
 
 export function longRelease(youtube: string, clips: number): LongRelease {
   return {
     youtube,
     facebook: addDays(youtube, RELEASE.facebookLong.daysAfter, RELEASE.facebookLong.hour, RELEASE.facebookLong.minute),
+    youtubeMy: addDays(youtube, RELEASE.youtubeMyLong.daysAfter, RELEASE.youtubeMyLong.hour, RELEASE.youtubeMyLong.minute),
     tiktok: Array.from({ length: clips }, (_, i) => addDays(youtube, i + 1, RELEASE.tiktokClip.hour, RELEASE.tiktokClip.minute)),
     shorts: RELEASE.shortsClip.daysAfter.slice(0, clips).map((d) => addDays(youtube, d, RELEASE.shortsClip.hour, RELEASE.shortsClip.minute)),
   };
 }
 
 // Which packages a finished draft goes to review as, and when.
-export type ReleaseSlot = { platform: "youtube" | "youtube_shorts" | "tiktok" | "facebook"; publishAt: string };
+export type ReleaseSlot = { platform: "youtube" | "youtube_shorts" | "youtube_my" | "tiktok" | "facebook"; publishAt: string };
 
-export function slotsFor(input: { format: "short" | "long" | "clip"; lang: "en" | "my"; clipNumber?: number; youtubeAt?: string; clipCount?: number; now: Date; nextDaily: (hour: number, minute: number) => string }): ReleaseSlot[] {
+// myYoutube: the Myanmar YouTube channel is connected (D-081): the Burmese long video goes there too.
+export function slotsFor(input: { format: "short" | "long" | "clip"; lang: "en" | "my"; clipNumber?: number; youtubeAt?: string; clipCount?: number; myYoutube?: boolean; now: Date; nextDaily: (hour: number, minute: number) => string }): ReleaseSlot[] {
   const { format, lang, now } = input;
   if (format === "short") return [{ platform: lang === "my" ? "facebook" : "tiktok", publishAt: lang === "my" ? input.nextDaily(21, 30) : input.nextDaily(9, 0) }];
   const youtube = input.youtubeAt ?? nextWeekly(now, RELEASE.youtubeLong.weekday, RELEASE.youtubeLong.hour, RELEASE.youtubeLong.minute);
   const plan = longRelease(youtube, Math.max(input.clipCount ?? 7, input.clipNumber ?? 0));
-  if (format === "long") return [lang === "my" ? { platform: "facebook", publishAt: notBefore(plan.facebook, now) } : { platform: "youtube", publishAt: notBefore(plan.youtube, now) }];
+  if (format === "long" && lang === "my") return [{ platform: "facebook", publishAt: notBefore(plan.facebook, now) }, ...(input.myYoutube ? [{ platform: "youtube_my" as const, publishAt: notBefore(plan.youtubeMy, now) }] : [])];
+  if (format === "long") return [{ platform: "youtube", publishAt: notBefore(plan.youtube, now) }];
   if (lang === "my") return []; // clips are English only (TikTok and Shorts); Facebook gets the long Burmese video
   const n = input.clipNumber ?? 1;
   const slots: ReleaseSlot[] = [{ platform: "tiktok", publishAt: notBefore(plan.tiktok[n - 1]!, now) }];

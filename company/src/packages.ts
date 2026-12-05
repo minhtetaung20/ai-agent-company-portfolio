@@ -10,6 +10,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { join } from "node:path";
 
 import type { ReviewView } from "./review.ts";
+import { packageDirFor, sourceDirFor } from "./channels.ts";
 
 export type ScriptSections = { title: string; caption: string; hashtags: string; myTitle: string; myLines: string[]; myCaption: string; sources: string };
 
@@ -115,7 +116,7 @@ export function scriptSections(dataDir: string, requestId: string): ScriptSectio
 }
 
 export function captionFor(platform: string, s: ScriptSections): string {
-  if (platform === "facebook") return [s.myCaption, s.hashtags].filter(Boolean).join("\n\n");
+  if (platform === "facebook" || platform === "youtube_my") return [s.myCaption, s.hashtags].filter(Boolean).join("\n\n");
   return [s.caption, s.hashtags].filter(Boolean).join("\n\n");
 }
 
@@ -144,6 +145,13 @@ const STEPS: Record<string, string[]> = {
     "\"Altered or synthetic content\" ကို info.txt အတိုင်း ရွေးပါ။",
     "Schedule မှာ info.txt ထဲက အချိန်ကို ထည့်ပါ။",
   ],
+  youtube_my: [
+    "Battle Atlas မြန်မာ YouTube channel (battleatlas.official) ရဲ့ YouTube Studio မှာ FINAL.mp4 ကို upload လုပ်ပါ။",
+    "title.txt နဲ့ description.txt ထဲက မြန်မာစာတွေကို ထည့်ပါ။",
+    "Thumbnail ရှိရင် thumbnail.jpg ကို ထည့်ပါ။",
+    "\"Altered or synthetic content\" ကို info.txt အတိုင်း ရွေးပါ။",
+    "Schedule မှာ info.txt ထဲက အချိန်ကို ထည့်ပါ။",
+  ],
   facebook: [
     "Facebook app (ဒါမှမဟုတ် Meta Business Suite) မှာ Page ကို ရွေးပါ။",
     "Reel → FINAL.mp4 ကို ရွေးပါ။",
@@ -162,12 +170,20 @@ export function aiLabel(realisticAi: boolean): string {
 
 export function buildPackage(dataDir: string, view: ReviewView, opts: { realisticAi?: boolean } = {}): string {
   const content = join(dataDir, "..", "..", "content", "battle-atlas");
-  const dir = join(content, "packages", view.id);
+  const dir = packageDirFor(dataDir, view);
   mkdirSync(dir, { recursive: true });
-  const source = join(content, "drafts", view.video);
+  const source = join(sourceDirFor(dataDir, view), view.video);
   if (existsSync(source)) copyFileSync(source, join(dir, "FINAL.mp4"));
   const s = scriptSections(dataDir, view.requestId);
   writeFileSync(join(dir, "caption.txt"), `${view.caption}\n`, "utf8");
+  if (view.platform === "youtube_my") {
+    // the Burmese long video on the Myanmar YouTube channel (D-081): Burmese title and description; the
+    // subtitles are burned in, and the English chapter times do not fit the Burmese voice, so neither is added
+    writeFileSync(join(dir, "title.txt"), `${(s.myTitle || s.title || view.requestId).slice(0, 100)}\n`, "utf8");
+    writeFileSync(join(dir, "description.txt"), `${[s.myCaption || view.caption, s.sources ? `Sources: ${s.sources}` : "", s.hashtags].filter(Boolean).join("\n\n")}\n`, "utf8");
+    const myThumb = join(content, "drafts", `${view.requestId}.my.thumb.jpg`);
+    if (existsSync(myThumb)) copyFileSync(myThumb, join(dir, "thumbnail.jpg"));
+  }
   if (view.platform === "youtube" || view.platform === "youtube_shorts") {
     writeFileSync(join(dir, "title.txt"), `${(s.title || view.requestId).slice(0, 100)}\n`, "utf8");
     const board = boardInfo(dataDir, view.requestId);
@@ -185,6 +201,7 @@ export function buildPackage(dataDir: string, view: ReviewView, opts: { realisti
   }
   const info = [
     `Video: ${view.requestId}`,
+    ...(view.channel === "ai-atlas" ? ["Channel: AI Atlas Myanmar"] : []),
     `Platform: ${view.platform}`,
     `Post at (Japan time): ${view.publishAt.replace("T", " ")}`,
     aiLabel(opts.realisticAi ?? false),

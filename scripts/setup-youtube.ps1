@@ -11,6 +11,11 @@
 # Nothing secret is shown, written to a file in the repository or sent anywhere but Google.
 # Your password is typed only on Google's own page. To take the access back later: myaccount.google.com ->
 # Security -> Third-party access, or run this again.
+#
+# -Channel my (setup-youtube-myanmar.cmd, D-081): the Myanmar Battle Atlas channel (battleatlas.official).
+# It uses the same Google app (no JSON file needed if the English channel was set up first) and keeps its own
+# refresh token ("capy-company/youtube-refresh-my"). The Burmese long video then goes there too.
+param([ValidateSet("en", "my")][string]$Channel = "en")
 
 $ErrorActionPreference = "Stop"
 # Any unexpected error: show it (secrets are never in these messages), keep it in a log, and keep the window open.
@@ -33,15 +38,28 @@ $repo = Split-Path -Parent $PSScriptRoot
 Set-Location $repo
 . (Join-Path $PSScriptRoot "capy-credential.ps1")
 
-Write-Host "YouTube sign-in for auto-upload"
-Write-Host "-------------------------------"
-$file = Read-Host "Drag the downloaded client JSON file into this window (or type its path), then press Enter"
-$file = $file.Trim().Trim('"')
-if (-not (Test-Path $file)) { Stop-Setup "That file was not found. Nothing was saved." }
-try { $json = Get-Content -Raw -Path $file | ConvertFrom-Json } catch { Stop-Setup "That file is not a client JSON file. Nothing was saved." }
-$client = $json.installed
-if ($null -eq $client -or [string]::IsNullOrWhiteSpace($client.client_id) -or [string]::IsNullOrWhiteSpace($client.client_secret)) {
-  Stop-Setup "That file is not a Desktop app client (it has no 'installed' part). Create the OAuth client as 'Desktop app'."
+$isMy = ($Channel -eq "my")
+if ($isMy) {
+  Write-Host "YouTube sign-in for the MYANMAR Battle Atlas channel"
+  Write-Host "----------------------------------------------------"
+} else {
+  Write-Host "YouTube sign-in for auto-upload (English Battle Atlas channel)"
+  Write-Host "--------------------------------------------------------------"
+}
+$client = $null
+$stored = Get-CapySecret "youtube-client"
+if ($isMy -and -not [string]::IsNullOrWhiteSpace($stored)) {
+  try { $saved = $stored | ConvertFrom-Json; $client = [pscustomobject]@{ client_id = $saved.clientId; client_secret = $saved.clientSecret } } catch { $client = $null }
+}
+if ($null -eq $client) {
+  $file = Read-Host "Drag the downloaded client JSON file into this window (or type its path), then press Enter"
+  $file = $file.Trim().Trim('"')
+  if (-not (Test-Path $file)) { Stop-Setup "That file was not found. Nothing was saved." }
+  try { $json = Get-Content -Raw -Path $file | ConvertFrom-Json } catch { Stop-Setup "That file is not a client JSON file. Nothing was saved." }
+  $client = $json.installed
+  if ($null -eq $client -or [string]::IsNullOrWhiteSpace($client.client_id) -or [string]::IsNullOrWhiteSpace($client.client_secret)) {
+    Stop-Setup "That file is not a Desktop app client (it has no 'installed' part). Create the OAuth client as 'Desktop app'."
+  }
 }
 
 # A one-time local address for Google to send the answer back to, and a PKCE check so nobody else can use it.
@@ -59,7 +77,12 @@ $auth = "https://accounts.google.com/o/oauth2/v2/auth?client_id=" + [Uri]::Escap
 $listener = New-Object System.Net.HttpListener
 $listener.Prefixes.Add($redirect)
 $listener.Start()
-Write-Host "Opening Google's sign-in page. Sign in, choose the Battle Atlas channel and press Allow."
+if ($isMy) {
+  Write-Host "Opening Google's sign-in page. Sign in with battleatlas.official@gmail.com, choose the Myanmar channel and press Allow."
+  Write-Host "(If Google says the app is not verified: Advanced -> Go to Battle Atlas Uploader.)"
+} else {
+  Write-Host "Opening Google's sign-in page. Sign in, choose the Battle Atlas channel and press Allow."
+}
 Start-Process $auth
 $task = $listener.GetContextAsync()
 if (-not $task.Wait([TimeSpan]::FromMinutes(5))) { $listener.Stop(); Stop-Setup "No answer from Google within 5 minutes. Nothing was saved." }
@@ -86,17 +109,18 @@ try {
 } catch { }
 
 Set-CapySecret "youtube-client" ((@{ clientId = $client.client_id; clientSecret = $client.client_secret }) | ConvertTo-Json -Compress)
-Set-CapySecret "youtube-refresh" $tokens.refresh_token
-$tokens = $null
-
-$settingsFile = Join-Path $repo "company\data\publish-settings.json"
-$settings = @{ youtube = @{ enabled = $true }; facebook = @{ enabled = $false; pageId = "" } }
-if (Test-Path $settingsFile) {
-  try { $old = Get-Content -Raw $settingsFile | ConvertFrom-Json; if ($old.facebook) { $settings.facebook = @{ enabled = [bool]$old.facebook.enabled; pageId = [string]$old.facebook.pageId } } } catch { }
+if ($isMy) {
+  Set-CapySecret "youtube-refresh-my" $tokens.refresh_token
+  $tokens = $null
+  Update-PublishSettings $repo "youtubeMy" @{ enabled = $true }
+} else {
+  Set-CapySecret "youtube-refresh" $tokens.refresh_token
+  $tokens = $null
+  Update-PublishSettings $repo "youtube" @{ enabled = $true }
 }
-($settings | ConvertTo-Json -Depth 3) | Set-Content -Path $settingsFile -Encoding UTF8
 Write-Host ""
 Write-Host ("Saved. Channel: " + $channel)
-Write-Host "YouTube auto-upload is on. Open the app again (desktop icon) so the office uses it."
+if ($isMy) { Write-Host "Myanmar YouTube auto-upload is on (the Burmese long video goes there too)." } else { Write-Host "YouTube auto-upload is on." }
+Write-Host "Open the app again (desktop icon) so the office uses it."
 Write-Host "You can now delete the downloaded client JSON file."
 Read-Host "Press Enter to close" | Out-Null

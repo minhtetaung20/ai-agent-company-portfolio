@@ -49,6 +49,18 @@ $trigger.Repetition = $retry.Repetition
 # Also when you sign in to Windows (the run itself waits for the time window).
 $logon = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
 $triggers = @($trigger, $logon)
+# And a minute after Windows connects to a network (D-081): when the phone hotspot comes back, the waiting
+# night run starts at once instead of at the next half hour.
+try {
+  $eventClass = Get-CimClass -ClassName MSFT_TaskEventTrigger -Namespace Root/Microsoft/Windows/TaskScheduler
+  $netTrigger = New-CimInstance -CimClass $eventClass -ClientOnly
+  $netTrigger.Enabled = $true
+  $netTrigger.Subscription = '<QueryList><Query Id="0" Path="Microsoft-Windows-NetworkProfile/Operational"><Select Path="Microsoft-Windows-NetworkProfile/Operational">*[System[(EventID=10000)]]</Select></Query></QueryList>'
+  $netTrigger.Delay = "PT1M"
+  $triggers += $netTrigger
+} catch {
+  Write-Host "(The start-on-network trigger could not be added; the 30-minute checks still work.)"
+}
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 4) -MultipleInstances IgnoreNew
 $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
 Register-ScheduledTask -TaskName $name -Action $action -Trigger $triggers -Settings $settings -Principal $principal -Description "AI Agents Company: plans, writes and drafts the day's video, then sends it to Review. Never posts. See docs\DECISIONS.md D-071." -Force | Out-Null

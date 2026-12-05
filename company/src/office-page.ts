@@ -941,7 +941,8 @@ export function liveOfficePage(classicHtml: string): string {
     "<body>\n<main>",
     `<body class="office-live">\n<p class="classic-fallback"><a href="/classic">Classic view</a></p>\n<div id="live-app"></div>\n<main id="classic-view" hidden>`,
   );
-  return opened.replace("</body>", `<script type="module" src="/office-scene.js"></script>\n</body>`);
+  // the "is the company working?" badge (D-081) sits next to the scene
+  return opened.replace("</body>", `<script type="module" src="/office-scene.js"></script>\n<script src="/status-badge.js" defer></script>\n</body>`);
 }
 
 function escapeText(value: string): string {

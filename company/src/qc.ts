@@ -47,7 +47,7 @@ export function readQcSettings(dataDir: string): { enabled: boolean; dailyCapUsd
 
 // True while a card should still wait for its check.
 export function qcPending(dataDir: string, view: ReviewView, hasKey: boolean, now: Date): boolean {
-  if (!hasKey || !readQcSettings(dataDir).enabled || qcFor(dataDir, view.id) !== undefined) return false;
+  if (!hasKey || view.channel === "ai-atlas" || !readQcSettings(dataDir).enabled || qcFor(dataDir, view.id) !== undefined) return false;
   return now.getTime() - Date.parse(view.createdAt) < WAIT_MS;
 }
 

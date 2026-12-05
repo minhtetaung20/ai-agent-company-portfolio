@@ -13,28 +13,51 @@
 // to the office as environment variables for its lifetime. Each platform also needs
 // data/publish-settings.json {"youtube":{"enabled":true},"facebook":{"enabled":true,"pageId":"..."}}.
 // Log: data/publish.jsonl (append-only).
+//
+// D-081 adds: YouTube Shorts (the English channel), the Myanmar YouTube channel (youtube_my, a second sign-in
+// with the same Google app), the AI Atlas Myanmar Facebook Page next to the Battle Atlas Page, and TikTok
+// (tiktok.ts: a draft in the account's TikTok inbox about 90 minutes before the posting time, plus the caption
+// on the phone; without a TikTok sign-in only the phone reminder). Work that cannot reach the internet waits
+// for it (net.ts) and does not count as a failed try.
 
 import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
+import { clearBusy, setBusy } from "./activity.ts";
+import { channelOf, packageDirFor, type Channel } from "./channels.ts";
 import { readJsonLines } from "./jsonl.ts";
+import { isNetworkError, netState, setOnline } from "./net.ts";
 import { queueNotice } from "./notify.ts";
 import { insightsStep } from "./insights.ts";
 import { jstToMs, reviewViews, type ReviewView } from "./review.ts";
+import { tiktokFromEnv, tiktokStatus, uploadTikTokInbox, type TikTokCreds } from "./tiktok.ts";
 
 export type HttpResponse = { ok: boolean; status: number; headers: { get(name: string): string | null }; json: () => Promise<unknown>; text: () => Promise<string> };
 export type HttpFetch = (url: string, init: { method: string; headers?: Record<string, string>; body?: string | Uint8Array | FormData; signal?: AbortSignal }) => Promise<HttpResponse>;
 
+type Google = { clientId: string; clientSecret: string; refreshToken: string };
 export type PublishCredentials = {
-  youtube?: { clientId: string; clientSecret: string; refreshToken: string };
-  facebook?: { pageToken: string };
+  youtube?: Google; // the English Battle Atlas channel
+  youtubeMy?: Google; // the Myanmar Battle Atlas channel (D-081)
+  facebook?: { pageToken: string }; // the Battle Atlas Page
+  facebookAiAtlas?: { pageToken: string }; // the AI Atlas Myanmar Page (D-081)
+  tiktok?: TikTokCreds;
 };
-export type PublishSettings = { youtube: { enabled: boolean }; facebook: { enabled: boolean; pageId: string } };
+export type PublishSettings = { youtube: { enabled: boolean }; youtubeMy: { enabled: boolean }; facebook: { enabled: boolean; pageId: string; aiAtlasPageId: string }; tiktok: { enabled: boolean } };
 
-type Uploaded = { type: "uploaded"; viewId: string; platform: "youtube" | "facebook"; remoteId: string; publishAt: string; time: string };
-type Deleted = { type: "deleted"; viewId: string; platform: "youtube" | "facebook"; remoteId: string; time: string };
-type Failed = { type: "failed"; viewId: string; platform: "youtube" | "facebook"; reason: string; time: string };
-type Note = { type: "note"; viewId: string; platform: "youtube" | "facebook"; text: string; time: string };
+// Where a review goes: the English channel takes long videos and Shorts.
+export type Target = "youtube" | "youtube_my" | "facebook" | "tiktok";
+export function targetOf(platform: string): Target | undefined {
+  if (platform === "youtube" || platform === "youtube_shorts") return "youtube";
+  if (platform === "youtube_my" || platform === "facebook" || platform === "tiktok") return platform;
+  return undefined;
+}
+const TARGET_NAME: Record<Target, string> = { youtube: "YouTube", youtube_my: "YouTube (မြန်မာ)", facebook: "Facebook", tiktok: "TikTok" };
+
+type Uploaded = { type: "uploaded"; viewId: string; platform: Target; remoteId: string; publishAt: string; time: string };
+type Deleted = { type: "deleted"; viewId: string; platform: Target; remoteId: string; time: string };
+type Failed = { type: "failed"; viewId: string; platform: Target; reason: string; time: string };
+type Note = { type: "note"; viewId: string; platform: Target; text: string; time: string };
 type Row = Uploaded | Deleted | Failed | Note;
 
 export const GRAPH = "https://graph-video.facebook.com/v23.0";
@@ -52,14 +75,20 @@ function write(dataDir: string, row: Row): void {
 }
 
 export function readPublishSettings(dataDir: string): PublishSettings {
-  const off: PublishSettings = { youtube: { enabled: false }, facebook: { enabled: false, pageId: "" } };
+  const off: PublishSettings = { youtube: { enabled: false }, youtubeMy: { enabled: false }, facebook: { enabled: false, pageId: "", aiAtlasPageId: "" }, tiktok: { enabled: false } };
   try {
-    const raw = JSON.parse(readFileSync(join(dataDir, "publish-settings.json"), "utf8").replace(/^\uFEFF/, "")) as { youtube?: { enabled?: unknown }; facebook?: { enabled?: unknown; pageId?: unknown } };
-    const pageId = typeof raw.facebook?.pageId === "string" && /^\d{5,30}$/.test(raw.facebook.pageId) ? raw.facebook.pageId : "";
-    return { youtube: { enabled: raw.youtube?.enabled === true }, facebook: { enabled: raw.facebook?.enabled === true && pageId !== "", pageId } };
+    const raw = JSON.parse(readFileSync(join(dataDir, "publish-settings.json"), "utf8").replace(/^\uFEFF/, "")) as { youtube?: { enabled?: unknown }; youtubeMy?: { enabled?: unknown }; facebook?: { enabled?: unknown; pageId?: unknown; aiAtlasPageId?: unknown }; tiktok?: { enabled?: unknown } };
+    const id = (v: unknown): string => (typeof v === "string" && /^\d{5,30}$/.test(v) ? v : "");
+    const pageId = id(raw.facebook?.pageId);
+    const aiAtlasPageId = id(raw.facebook?.aiAtlasPageId);
+    return { youtube: { enabled: raw.youtube?.enabled === true }, youtubeMy: { enabled: raw.youtubeMy?.enabled === true }, facebook: { enabled: raw.facebook?.enabled === true && (pageId !== "" || aiAtlasPageId !== ""), pageId, aiAtlasPageId }, tiktok: { enabled: raw.tiktok?.enabled === true } };
   } catch {
     return off;
   }
+}
+
+function pageFor(settings: PublishSettings, channel: Channel): string {
+  return channel === "ai-atlas" ? settings.facebook.aiAtlasPageId : settings.facebook.pageId;
 }
 
 export function credentialsFromEnv(env: Record<string, string | undefined>): PublishCredentials {
@@ -71,8 +100,13 @@ export function credentialsFromEnv(env: Record<string, string | undefined>): Pub
   } catch {
     // no YouTube credentials
   }
+  if (out.youtube !== undefined && (env.CAPY_YT_REFRESH_MY ?? "").length > 10) out.youtubeMy = { ...out.youtube, refreshToken: env.CAPY_YT_REFRESH_MY! };
   const pageToken = env.CAPY_FB_PAGE_TOKEN ?? "";
   if (pageToken.length > 20) out.facebook = { pageToken };
+  const aiPage = env.CAPY_FB_PAGE_TOKEN_AIATLAS ?? "";
+  if (aiPage.length > 20) out.facebookAiAtlas = { pageToken: aiPage };
+  const tiktok = tiktokFromEnv(env);
+  if (tiktok !== undefined) out.tiktok = tiktok;
   return out;
 }
 
@@ -81,8 +115,8 @@ function clean(text: string): string {
   return text.replace(/(access_token|refresh_token|client_secret|token)["'=:\s]+[^\s"'&,}]+/gi, "$1=…").replace(/ya29\.[\w-]+|EAA[\w]+/g, "…").slice(0, 300);
 }
 
-function packageDir(dataDir: string, viewId: string): string {
-  return join(dataDir, "..", "..", "content", "battle-atlas", "packages", viewId);
+function packageDir(dataDir: string, view: ReviewView): string {
+  return packageDirFor(dataDir, view);
 }
 function readText(file: string): string {
   return existsSync(file) ? readFileSync(file, "utf8").trim() : "";
@@ -99,7 +133,8 @@ async function youtubeToken(c: NonNullable<PublishCredentials["youtube"]>, http:
 }
 
 export async function uploadYouTube(dataDir: string, view: ReviewView, c: NonNullable<PublishCredentials["youtube"]>, http: HttpFetch): Promise<string> {
-  const dir = packageDir(dataDir, view.id);
+  const dir = packageDir(dataDir, view);
+  const lang = view.platform === "youtube_my" ? "my" : "en";
   const video = join(dir, "FINAL.mp4");
   if (!existsSync(video)) throw new Error("FINAL.mp4 is missing in the package.");
   const token = await youtubeToken(c, http);
@@ -108,7 +143,7 @@ export async function uploadYouTube(dataDir: string, view: ReviewView, c: NonNul
   const description = readText(join(dir, "description.txt")).slice(0, 4900).replace(/[<>]/g, "");
   const tags = (description.match(/#[\p{L}\p{N}_]+/gu) ?? []).map((t) => t.slice(1)).slice(0, 15);
   const meta = {
-    snippet: { title, description, tags, categoryId: "27", defaultLanguage: "en", defaultAudioLanguage: "en" },
+    snippet: { title, description, tags, categoryId: "27", defaultLanguage: lang, defaultAudioLanguage: lang },
     status: { privacyStatus: "private", publishAt: new Date(jstToMs(view.publishAt)).toISOString(), selfDeclaredMadeForKids: false, containsSyntheticMedia: true, embeddable: true },
   };
   const size = statSync(video).size;
@@ -123,14 +158,14 @@ export async function uploadYouTube(dataDir: string, view: ReviewView, c: NonNul
   const thumb = join(dir, "thumbnail.jpg");
   if (existsSync(thumb)) {
     const t = await http(`https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=${encodeURIComponent(id)}&uploadType=media`, { method: "POST", headers: { ...auth, "content-type": "image/jpeg" }, body: new Uint8Array(readFileSync(thumb)), signal: AbortSignal.timeout(60_000) });
-    if (!t.ok) write(dataDir, { type: "note", viewId: view.id, platform: "youtube", text: `thumbnail not set (${t.status}): the channel may need phone verification`, time: new Date().toISOString() });
+    if (!t.ok) write(dataDir, { type: "note", viewId: view.id, platform: targetOf(view.platform) ?? "youtube", text: `thumbnail not set (${t.status}): the channel may need phone verification`, time: new Date().toISOString() });
   }
   const srt = join(dir, "captions.srt");
   if (existsSync(srt)) {
     const boundary = `capy${Date.now().toString(36)}`;
     const body = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ snippet: { videoId: id, language: "en", name: "English", isDraft: false } })}\r\n--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n${readFileSync(srt, "utf8")}\r\n--${boundary}--\r\n`;
     const cap = await http("https://www.googleapis.com/upload/youtube/v3/captions?uploadType=multipart&part=snippet", { method: "POST", headers: { ...auth, "content-type": `multipart/related; boundary=${boundary}` }, body, signal: AbortSignal.timeout(60_000) });
-    if (!cap.ok) write(dataDir, { type: "note", viewId: view.id, platform: "youtube", text: `captions not added (${cap.status})`, time: new Date().toISOString() });
+    if (!cap.ok) write(dataDir, { type: "note", viewId: view.id, platform: targetOf(view.platform) ?? "youtube", text: `captions not added (${cap.status})`, time: new Date().toISOString() });
   }
   return id;
 }
@@ -144,7 +179,7 @@ async function deleteYouTube(remoteId: string, c: NonNullable<PublishCredentials
 // ---- Facebook Page ----
 
 export async function uploadFacebook(dataDir: string, view: ReviewView, pageId: string, c: NonNullable<PublishCredentials["facebook"]>, http: HttpFetch): Promise<string> {
-  const dir = packageDir(dataDir, view.id);
+  const dir = packageDir(dataDir, view);
   const video = join(dir, "FINAL.mp4");
   if (!existsSync(video)) throw new Error("FINAL.mp4 is missing in the package.");
   const caption = readText(join(dir, "caption.txt")).slice(0, 5000);
@@ -168,36 +203,140 @@ async function deleteFacebook(remoteId: string, c: NonNullable<PublishCredential
 
 // ---- the loop step ----
 
-function current(dataDir: string, viewId: string, platform: "youtube" | "facebook"): Uploaded | undefined {
+function current(dataDir: string, viewId: string, platform: Target): Uploaded | undefined {
   const rows = publishRows(dataDir).filter((r) => r.viewId === viewId && r.platform === platform);
   const up = rows.filter((r): r is Uploaded => r.type === "uploaded").at(-1);
   if (up === undefined) return undefined;
   return rows.some((r) => r.type === "deleted" && r.remoteId === up.remoteId) ? undefined : up;
 }
 
+function noted(dataDir: string, viewId: string, platform: Target, text: string): boolean {
+  return publishRows(dataDir).some((r) => r.type === "note" && r.viewId === viewId && r.platform === platform && r.text === text);
+}
+
+function googleFor(creds: PublishCredentials, target: Target): Google | undefined {
+  return target === "youtube" ? creds.youtube : target === "youtube_my" ? creds.youtubeMy : undefined;
+}
+function facebookFor(creds: PublishCredentials, channel: Channel): { pageToken: string } | undefined {
+  return channel === "ai-atlas" ? creds.facebookAiAtlas : creds.facebook;
+}
+
+// Is auto-upload set up for this review? (TikTok without a sign-in still gets the phone reminder.)
+export function canUpload(settings: PublishSettings, creds: PublishCredentials, view: ReviewView): boolean {
+  const target = targetOf(view.platform);
+  const channel = channelOf(view);
+  if (target === undefined) return false;
+  if (target === "youtube") return channel === "battle-atlas" && settings.youtube.enabled && creds.youtube !== undefined;
+  if (target === "youtube_my") return channel === "battle-atlas" && settings.youtubeMy.enabled && creds.youtubeMy !== undefined;
+  if (target === "facebook") return settings.facebook.enabled && pageFor(settings, channel) !== "" && facebookFor(creds, channel) !== undefined;
+  return settings.tiktok.enabled && creds.tiktok?.accounts[channel] !== undefined;
+}
+
+const TIKTOK_LEAD_MS = 90 * 60_000; // the TikTok draft arrives about 90 minutes before the posting time
+const TIKTOK_LATE_MS = 6 * 3600_000; // after that it is no longer pushed (the owner posts from the phone file)
+
+function packageCaption(dataDir: string, view: ReviewView): string {
+  return (readText(join(packageDir(dataDir, view), "caption.txt")) || view.caption).slice(0, 2200);
+}
+
+// TikTok: a draft in the TikTok inbox (when signed in) and the caption on the phone, near the posting time.
+async function tiktokStep(dataDir: string, view: ReviewView, settings: PublishSettings, creds: PublishCredentials, http: HttpFetch, now: Date, done: string[]): Promise<"offline" | void> {
+  const channel = channelOf(view);
+  const when = jstToMs(view.publishAt);
+  const up = current(dataDir, view.id, "tiktok");
+  const account = channel === "ai-atlas" ? "AI Atlas Myanmar" : "Battle Atlas";
+  if (up !== undefined && view.status !== "approved") {
+    if (!noted(dataDir, view.id, "tiktok", "undo told")) {
+      write(dataDir, { type: "note", viewId: view.id, platform: "tiktok", text: "undo told", time: now.toISOString() });
+      queueNotice(dataDir, "posted", `ttundo:${view.id}`, `↩️ ${view.id}: TikTok inbox ထဲက draft ကို TikTok က ဖျက်ခွင့်မပေးလို့ TikTok app ထဲမှာ မတင်ဘဲ ဖျက်လိုက်ပါ (${account})။`, now);
+    }
+    return;
+  }
+  if (view.status !== "approved") return;
+  // after the upload: check once in a while that TikTok put it in the inbox
+  if (up !== undefined) {
+    if (creds.tiktok === undefined || noted(dataDir, view.id, "tiktok", "inbox ok") || noted(dataDir, view.id, "tiktok", "inbox failed") || now.getTime() - Date.parse(up.time) > 3 * 3600_000 || !netState().online) return;
+    try {
+      const st = await tiktokStatus(up.remoteId, creds.tiktok, channel, http);
+      if (st.status === "SEND_TO_USER_INBOX" || st.status === "PUBLISH_COMPLETE") write(dataDir, { type: "note", viewId: view.id, platform: "tiktok", text: "inbox ok", time: now.toISOString() });
+      else if (st.status === "FAILED") {
+        write(dataDir, { type: "note", viewId: view.id, platform: "tiktok", text: "inbox failed", time: now.toISOString() });
+        queueNotice(dataDir, "posted", `ttfail:${view.id}`, `⚠️ ${view.id}: TikTok က draft ကို လက်မခံပါ (${st.reason || "unknown"})။ Approve လုပ်တုန်းက ပို့ထားတဲ့ ဖိုင်နဲ့ ဖုန်းကနေ တင်ပါ။`, now);
+      }
+    } catch (error) {
+      if (isNetworkError(error)) return "offline";
+    }
+    return;
+  }
+  if (now.getTime() < when - TIKTOK_LEAD_MS) return;
+  if (now.getTime() > when + TIKTOK_LATE_MS) return;
+  const caption = packageCaption(dataDir, view);
+  const at = view.publishAt.replace("T", " ");
+  if (!canUpload(settings, creds, view)) {
+    if (noted(dataDir, view.id, "tiktok", "reminded")) return;
+    write(dataDir, { type: "note", viewId: view.id, platform: "tiktok", text: "reminded", time: now.toISOString() });
+    queueNotice(dataDir, "posted", `ttremind:${view.id}`, `⏰ TikTok တင်ချိန်: ${at} (${account})\n${view.id} — ဖိုင်ကို Approve လုပ်တုန်းက ပို့ထားပါတယ်။\n\nCaption (copy):\n${caption}`, now);
+    done.push(`${view.id}: TikTok reminder`);
+    return;
+  }
+  const fails = publishRows(dataDir).filter((r) => r.type === "failed" && r.viewId === view.id && r.platform === "tiktok").length;
+  if (fails >= MAX_FAILS || !netState().online) return;
+  setBusy(`upload:${view.id}`, `📤 TikTok inbox ထဲ ထည့်နေတယ်: ${view.id}`, "Sending to TikTok inbox", now);
+  try {
+    const id = await uploadTikTokInbox(join(packageDir(dataDir, view), "FINAL.mp4"), creds.tiktok!, channel, http);
+    write(dataDir, { type: "uploaded", viewId: view.id, platform: "tiktok", remoteId: id, publishAt: view.publishAt, time: now.toISOString() });
+    queueNotice(dataDir, "posted", `ttpub:${view.id}`, `📥 TikTok (${account}) inbox ထဲမှာ draft ရောက်ပါပြီ — ${view.id}\nTikTok notification ကို နှိပ် → caption ကို paste → ${at} မှာ Post လုပ်ပါ (AI label ကို info အတိုင်း)။\n\nCaption (copy):\n${caption}`, now);
+    done.push(`${view.id}: sent to TikTok inbox`);
+  } catch (error) {
+    if (isNetworkError(error)) return "offline";
+    const reason = clean(error instanceof Error ? error.message : "error");
+    write(dataDir, { type: "failed", viewId: view.id, platform: "tiktok", reason, time: now.toISOString() });
+    if (fails + 1 >= MAX_FAILS) queueNotice(dataDir, "posted", `ttpubfail:${view.id}`, `⚠️ ${view.id}: TikTok inbox ထဲ ${MAX_FAILS} ခါ မထည့်နိုင်ပါ — ${reason}\nApprove လုပ်တုန်းက ပို့ထားတဲ့ ဖိုင်နဲ့ ဖုန်းကနေ တင်ပါ။\n\nCaption (copy):\n${caption}`, now);
+    done.push(`${view.id}: TikTok upload failed`);
+  } finally {
+    clearBusy(`upload:${view.id}`);
+  }
+}
+
 // Uploads newly approved videos and deletes uploads whose approval was undone. Returns what it did.
+// Without the internet it stops at the first unreachable call and tries again next time (no try is used up).
 export async function publishStep(eventLog: string, creds: PublishCredentials, http: HttpFetch, now = new Date()): Promise<string[]> {
   const dataDir = dirname(eventLog);
   const settings = readPublishSettings(dataDir);
   const done: string[] = [];
   for (const view of reviewViews(dataDir, now)) {
-    const platform = view.platform === "youtube" ? "youtube" : view.platform === "facebook" ? "facebook" : undefined;
-    if (platform === undefined || !settings[platform].enabled) continue;
-    const c = platform === "youtube" ? creds.youtube : creds.facebook;
-    if (c === undefined) continue;
+    const platform = targetOf(view.platform);
+    if (platform === undefined) continue;
+    if (platform === "tiktok") {
+      if ((await tiktokStep(dataDir, view, settings, creds, http, now, done)) === "offline") {
+        setOnline(false, now);
+        break;
+      }
+      continue;
+    }
+    if (!canUpload(settings, creds, view)) continue;
+    const channel = channelOf(view);
+    const google = googleFor(creds, platform);
+    const fb = facebookFor(creds, channel);
+    const pageId = pageFor(settings, channel);
     const up = current(dataDir, view.id, platform);
     const when = jstToMs(view.publishAt);
-    const name = platform === "youtube" ? "YouTube" : "Facebook";
+    const name = channel === "ai-atlas" ? `${TARGET_NAME[platform]} (AI Atlas Myanmar)` : TARGET_NAME[platform];
     // undone after upload: take the scheduled upload down
     if (up !== undefined && view.status !== "approved") {
       if (when <= now.getTime()) continue; // already public: the owner deletes it by hand
+      if (!netState().online) continue;
       try {
-        if (platform === "youtube") await deleteYouTube(up.remoteId, creds.youtube!, http);
-        else await deleteFacebook(up.remoteId, creds.facebook!, http);
+        if (platform === "facebook") await deleteFacebook(up.remoteId, fb!, http);
+        else await deleteYouTube(up.remoteId, google!, http);
         write(dataDir, { type: "deleted", viewId: view.id, platform, remoteId: up.remoteId, time: now.toISOString() });
         queueNotice(dataDir, "posted", `unpub:${view.id}`, `↩️ ${view.id}: ${name} မှာ ကြိုတင်ထားတဲ့ upload ကို ဖျက်ပြီးပါပြီ (Undo)။`, now);
         done.push(`${view.id}: deleted from ${name}`);
       } catch (error) {
+        if (isNetworkError(error)) {
+          setOnline(false, now);
+          break;
+        }
         queueNotice(dataDir, "posted", `unpubfail:${view.id}`, `⚠️ ${view.id}: ${name} upload ကို ဖျက်လို့ မရပါ — ${name} app ထဲမှာ ကိုယ်တိုင် ဖျက်ပါ။ (${clean(error instanceof Error ? error.message : "error")})`, now);
       }
       continue;
@@ -206,32 +345,42 @@ export async function publishStep(eventLog: string, creds: PublishCredentials, h
     const fails = publishRows(dataDir).filter((r) => r.type === "failed" && r.viewId === view.id && r.platform === platform).length;
     if (fails >= MAX_FAILS) continue;
     if (when - now.getTime() < LEAD_MINUTES * 60_000) {
-      if (!publishRows(dataDir).some((r) => r.type === "note" && r.viewId === view.id && r.platform === platform && r.text === "too late")) {
+      if (!noted(dataDir, view.id, platform, "too late")) {
         write(dataDir, { type: "note", viewId: view.id, platform, text: "too late", time: now.toISOString() });
         queueNotice(dataDir, "posted", `late:${view.id}:${platform}`, `⏰ ${view.id}: ${name} တင်ချိန် (${view.publishAt.replace("T", " ")}) နီးလွန်း/ကျော်သွားလို့ အလိုလို မတင်ပါ။ Package ထဲက ဖိုင်နဲ့ ကိုယ်တိုင် တင်ပါ။`, now);
       }
       continue;
     }
+    if (!netState().online) continue; // waits for the internet; no try used
+    setBusy(`upload:${view.id}`, `📤 ${name} ကို upload လုပ်နေတယ်: ${view.id}`, `Uploading to ${TARGET_NAME[platform] === "YouTube (မြန်မာ)" ? "YouTube MM" : TARGET_NAME[platform]}`, now);
     try {
-      const remoteId = platform === "youtube" ? await uploadYouTube(dataDir, view, creds.youtube!, http) : await uploadFacebook(dataDir, view, settings.facebook.pageId, creds.facebook!, http);
+      const remoteId = platform === "facebook" ? await uploadFacebook(dataDir, view, pageId, fb!, http) : await uploadYouTube(dataDir, view, google!, http);
       write(dataDir, { type: "uploaded", viewId: view.id, platform, remoteId, publishAt: view.publishAt, time: now.toISOString() });
-      const link = platform === "youtube" ? `https://studio.youtube.com/video/${remoteId}/edit` : `https://www.facebook.com/${settings.facebook.pageId}/videos/${remoteId}`;
+      const link = platform === "facebook" ? `https://www.facebook.com/${pageId}/videos/${remoteId}` : `https://studio.youtube.com/video/${remoteId}/edit`;
       queueNotice(dataDir, "posted", `pub:${view.id}:${platform}`, `📤 ${view.id}: ${name} မှာ ${view.publishAt.replace("T", " ")} (ဂျပန်အချိန်) ထုတ်ဖို့ ကြိုတင် တင်ထားပြီးပါပြီ။\n${link}\nအဲ့ဒီအချိန်မတိုင်ခင် Undo နှိပ်ရင် ပြန်ဖျက်ပေးမယ်။`, now);
       done.push(`${view.id}: uploaded to ${name}`);
     } catch (error) {
+      if (isNetworkError(error)) {
+        setOnline(false, now);
+        break;
+      }
       const reason = clean(error instanceof Error ? error.message : "error");
       write(dataDir, { type: "failed", viewId: view.id, platform, reason, time: now.toISOString() });
       if (fails + 1 >= MAX_FAILS) queueNotice(dataDir, "posted", `pubfail:${view.id}:${platform}`, `⚠️ ${view.id}: ${name} upload ${MAX_FAILS} ခါ မအောင်မြင်ပါ — ${reason}\nPackage ထဲက ဖိုင်နဲ့ ကိုယ်တိုင် တင်ပါ၊ ဒါမှမဟုတ် Claude ကို ပြောပါ။`, now);
       done.push(`${view.id}: ${name} upload failed`);
+    } finally {
+      clearBusy(`upload:${view.id}`);
     }
   }
   return done;
 }
 
 export function publishedLink(dataDir: string, viewId: string): string | undefined {
-  const up = current(dataDir, viewId, "youtube") ?? current(dataDir, viewId, "facebook");
+  const up = current(dataDir, viewId, "youtube") ?? current(dataDir, viewId, "youtube_my") ?? current(dataDir, viewId, "facebook");
   if (up === undefined) return undefined;
-  return up.platform === "youtube" ? `https://youtu.be/${up.remoteId}` : `https://www.facebook.com/${readPublishSettings(dataDir).facebook.pageId}/videos/${up.remoteId}`;
+  if (up.platform !== "facebook") return `https://youtu.be/${up.remoteId}`;
+  const view = reviewViews(dataDir).find((v) => v.id === viewId);
+  return `https://www.facebook.com/${pageFor(readPublishSettings(dataDir), view ? channelOf(view) : "battle-atlas")}/videos/${up.remoteId}`;
 }
 
 export function publishStatus(dataDir: string, now = new Date()): string {
@@ -240,29 +389,41 @@ export function publishStatus(dataDir: string, now = new Date()): string {
   return ups.length === 0 ? "No scheduled uploads." : ups.map((u) => `${u.platform} ${u.viewId} at ${u.publishAt.replace("T", " ")}`).join("; ");
 }
 
+// For the phone status (Burmese): what is set up, and what is scheduled.
+export function publishSetupLines(dataDir: string, creds: PublishCredentials, now = new Date()): string[] {
+  const s = readPublishSettings(dataDir);
+  const mark = (on: boolean) => (on ? "✅" : "—");
+  const lines = [
+    `Auto-upload: YouTube EN ${mark(s.youtube.enabled && creds.youtube !== undefined)} · YouTube MM ${mark(s.youtubeMy.enabled && creds.youtubeMy !== undefined)} · FB Battle Atlas ${mark(s.facebook.enabled && s.facebook.pageId !== "" && creds.facebook !== undefined)} · FB AI Atlas ${mark(s.facebook.enabled && s.facebook.aiAtlasPageId !== "" && creds.facebookAiAtlas !== undefined)} · TikTok BA ${mark(s.tiktok.enabled && creds.tiktok?.accounts["battle-atlas"] !== undefined)} · TikTok AIA ${mark(s.tiktok.enabled && creds.tiktok?.accounts["ai-atlas"] !== undefined)}`,
+  ];
+  const ups = publishRows(dataDir).filter((r): r is Uploaded => r.type === "uploaded" && jstToMs(r.publishAt) > now.getTime());
+  if (ups.length > 0) lines.push(`📤 ကြိုတင်တင်ထားတာ: ${ups.slice(0, 5).map((u) => `${u.viewId} (${u.publishAt.slice(5).replace("T", " ")})`).join(", ")}`);
+  return lines;
+}
 
-// The office runs this every 5 minutes. Only Google's and Facebook's own addresses are reached.
-const ALLOWED = ["https://oauth2.googleapis.com/", "https://www.googleapis.com/", "https://youtubeanalytics.googleapis.com/", "https://graph-video.facebook.com/"];
+// The office runs this every 5 minutes. Only Google's, Facebook's and TikTok's own addresses are reached.
+const ALLOWED = ["https://oauth2.googleapis.com/", "https://www.googleapis.com/", "https://youtubeanalytics.googleapis.com/", "https://graph-video.facebook.com/", "https://open.tiktokapis.com/"];
 
 export function platformHttp(): HttpFetch {
   const send = globalThis["fetch"] as typeof fetch;
   return async (url, init) => {
-    if (!ALLOWED.some((a) => url.startsWith(a))) throw new Error("not an allowed address");
+    if (!ALLOWED.some((a) => url.startsWith(a)) && !/^https:\/\/[a-z0-9-]+\.tiktokapis\.com\/upload/.test(url)) throw new Error("not an allowed address");
     const r = await send(url, init as RequestInit);
     return { ok: r.ok, status: r.status, headers: r.headers, json: () => r.json(), text: () => r.text() };
   };
 }
 
-export function publishLoop(eventLog: string, creds: PublishCredentials, now: () => Date, http: HttpFetch = platformHttp()): { stop: () => void } {
-  if (creds.youtube === undefined && creds.facebook === undefined) return { stop: () => undefined };
+export function publishLoop(eventLog: string, creds: PublishCredentials, now: () => Date, http: HttpFetch = platformHttp()): { stop: () => void; tick: () => Promise<void> } {
   let running = false;
   const tick = async (): Promise<void> => {
     if (running) return;
     running = true;
     try {
+      // runs even with no sign-in at all: TikTok reminders go to the phone near the posting time
       await publishStep(eventLog, creds, http, now());
-      await insightsStep(eventLog, creds, http, now()); // weekly YouTube numbers (D-080)
-    } catch {
+      if (netState().online) await insightsStep(eventLog, creds, http, now()); // weekly YouTube numbers (D-080)
+    } catch (error) {
+      if (isNetworkError(error)) setOnline(false, now());
       // the next tick tries again; failures are logged per video
     } finally {
       running = false;
@@ -272,5 +433,5 @@ export function publishLoop(eventLog: string, creds: PublishCredentials, now: ()
   const timer = setInterval(() => void tick(), 5 * 60_000);
   first.unref();
   timer.unref();
-  return { stop: () => { clearTimeout(first); clearInterval(timer); } };
+  return { stop: () => { clearTimeout(first); clearInterval(timer); }, tick };
 }

@@ -49,9 +49,9 @@ const CREDS = credentialsFromEnv({ CAPY_YT_CLIENT: JSON.stringify({ clientId: "c
 test("settings and credentials: off unless set; a BOM from PowerShell is fine", () => {
   const { dir, data } = setup();
   try {
-    assert.deepEqual(readPublishSettings(data), { youtube: { enabled: false }, facebook: { enabled: false, pageId: "" } });
+    assert.deepEqual(readPublishSettings(data), { youtube: { enabled: false }, youtubeMy: { enabled: false }, facebook: { enabled: false, pageId: "", aiAtlasPageId: "" }, tiktok: { enabled: false } });
     writeFileSync(join(data, "publish-settings.json"), `﻿${JSON.stringify({ youtube: { enabled: true }, facebook: { enabled: true, pageId: "bad" } })}`);
-    assert.deepEqual(readPublishSettings(data), { youtube: { enabled: true }, facebook: { enabled: false, pageId: "" } }, "a bad page id keeps Facebook off");
+    assert.deepEqual(readPublishSettings(data), { youtube: { enabled: true }, youtubeMy: { enabled: false }, facebook: { enabled: false, pageId: "", aiAtlasPageId: "" }, tiktok: { enabled: false } }, "a bad page id keeps Facebook off");
     assert.deepEqual(Object.keys(CREDS).sort(), ["facebook", "youtube"]);
     assert.deepEqual(credentialsFromEnv({}), {});
   } finally {

@@ -184,8 +184,9 @@ function assertSafeHeaders(headers: IncomingHttpHeaders): void {
 
 function assertSceneScript(html: string): void {
   const tags = [...html.matchAll(/<script\b[^>]*>[\s\S]*?<\/script>/g)];
-  assert.equal(tags.length, 1);
+  assert.equal(tags.length, 2);
   assert.equal(tags[0]?.[0], `<script type="module" src="/office-scene.js"></script>`);
+  assert.equal(tags[1]?.[0], `<script src="/status-badge.js" defer></script>`, "the status badge (D-081)");
 }
 
 function forms(html: string): Array<Map<string, string>> {

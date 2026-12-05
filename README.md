@@ -70,7 +70,7 @@ coffee breaks, the city follows Japan's time, season and live weather, and each 
 - **Frame-exact video in the browser**: frames are drawn at exact timestamps and encoded with WebCodecs, so a slow laptop takes longer but never drops frames; audio is mixed and loudness-normalised in JavaScript.
 - **Playbook as code**: platform rules (length, captions, AI labels, safe areas, loudness) live in a versioned rules file and block releases that break them.
 - **Decision log**: every behaviour change is recorded with its reason and consequence (`docs/DECISIONS.md`, 60+ entries).
-- **Tests**: 430 automated tests (`node --test`) covering money limits, security checks, pipelines and pages.
+- **Tests**: 441 automated tests (`node --test`) covering money limits, security checks, pipelines and pages.
 
 ## Repository layout
 

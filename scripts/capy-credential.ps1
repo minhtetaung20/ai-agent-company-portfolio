@@ -68,3 +68,23 @@ function Remove-CapyNotifyToken { [CapyCred]::Delete($CapyNotifyTarget) }
 function Get-CapySecret([string]$name) { [CapyCred]::Read("capy-company/" + $name) }
 function Set-CapySecret([string]$name, [string]$value) { [CapyCred]::Write("capy-company/" + $name, $value) }
 function Remove-CapySecret([string]$name) { [CapyCred]::Delete("capy-company/" + $name) }
+
+# company\data\publish-settings.json: changes one part (youtube, youtubeMy, facebook, tiktok) and keeps the
+# rest as it is (D-081). Example: Update-PublishSettings $repo "tiktok" @{ enabled = $true }
+function Update-PublishSettings([string]$repoRoot, [string]$key, [hashtable]$value) {
+  $file = Join-Path $repoRoot "company\data\publish-settings.json"
+  $settings = [ordered]@{}
+  if (Test-Path $file) {
+    try {
+      $old = Get-Content -Raw -Encoding UTF8 $file | ConvertFrom-Json
+      foreach ($p in $old.PSObject.Properties) {
+        $part = [ordered]@{}
+        foreach ($q in $p.Value.PSObject.Properties) { $part[$q.Name] = $q.Value }
+        $settings[$p.Name] = $part
+      }
+    } catch { }
+  }
+  if (-not $settings.Contains($key)) { $settings[$key] = [ordered]@{} }
+  foreach ($k in $value.Keys) { $settings[$key][$k] = $value[$k] }
+  ($settings | ConvertTo-Json -Depth 4) | Set-Content -Path $file -Encoding UTF8
+}
