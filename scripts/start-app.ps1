@@ -40,7 +40,17 @@ function Get-OfficeNode {
 
 function Open-AppWindow {
   $edge = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-  if ($edge) { Start-Process $edge "--app=$appUrl" } else { Start-Process $appUrl }
+  if (-not $edge) { Start-Process $appUrl; return }
+  if ($Page -match '^(draft|render)/') {
+    # Drawing a video (D-080): its own Edge profile, so these switches take effect even while Edge is open,
+    # and Windows does not slow the drawing down when the window is behind others, minimized or the screen
+    # is off (a hidden window drew a 10-minute video at about 1% every 10 minutes).
+    $profileDir = Join-Path $env:LOCALAPPDATA "AIAgentsCompany\edge-draw"
+    New-Item -ItemType Directory -Force $profileDir | Out-Null
+    Start-Process $edge @("--app=$appUrl", "--user-data-dir=`"$profileDir`"", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "--no-first-run")
+  } else {
+    Start-Process $edge "--app=$appUrl"
+  }
 }
 
 if ($Background) {

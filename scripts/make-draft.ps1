@@ -17,7 +17,10 @@ function Say-Done([string]$message) {
 if (Test-Path $statusFile) {
   $last = Get-Content $statusFile -Raw | ConvertFrom-Json
   $age = (Get-Date) - [datetime]$last.time
-  if (($last.state -eq "working" -or $last.state -eq "started") -and $age.TotalMinutes -lt 3) {
+  # a window still drawing a storyboard that was since removed or rebuilt does not block the new one (D-080)
+  $boardFile = Join-Path $repo ("content\battle-atlas\studio\" + $last.id + ".json")
+  $stale = (-not (Test-Path $boardFile)) -or ((Get-Item $boardFile).LastWriteTime -gt [datetime]$last.time)
+  if (($last.state -eq "working" -or $last.state -eq "started") -and $age.TotalMinutes -lt 3 -and -not $stale) {
     Say-Done "A draft video is already being made ($($last.message)). Please wait for it to finish."
   }
 }
