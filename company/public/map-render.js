@@ -655,8 +655,8 @@ export class ShotPainter {
       o.text(W / 2, 222, header.title ?? "", { font: "sans", size: header.titleSize ?? 86, color: INK, stroke: 7, maxWidth: 980 });
       if (header.sub) o.text(W / 2, 292, header.sub, { font: "sans", size: 34, color: COLORS.grey, stroke: 5, weight: 500 });
     }
-    // footer
-    o.text(W > H ? W - 200 : W / 2, W > H ? 70 : H - 120, "BATTLE ATLAS", { font: "serif", size: 34, color: INK, stroke: 5, alpha: 0.85 });
+    // footer (the draft cut's brand pack draws its own mark instead, D-080)
+    if (!this.noMark) o.text(W > H ? W - 200 : W / 2, W > H ? 70 : H - 120, "BATTLE ATLAS", { font: "serif", size: 34, color: INK, stroke: 5, alpha: 0.85 });
     // fade in / out at the cut
     const dur = shot.seconds;
     const edge = Math.min(clamp01(t / 0.15), clamp01((dur - t) / 0.15));

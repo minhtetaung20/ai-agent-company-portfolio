@@ -2,6 +2,7 @@
 // Map shots are drawn by the map renderer; image and clip shots show a placeholder card until
 // Higgsfield is connected; the narration is burned in as Battle Atlas style subtitles.
 // Silent for now (the voice is the next step). Free: nothing is sent anywhere.
+import { BRAND, chapterTimes, drawBrand, drawEmblem } from "/brand.js";
 import { FPS, H, ShotPainter, W, audioEncoderConfig, easeOut, setAspect, encodeAudio, encodeFrames, encoderConfig, loadAssets, mixVoice } from "/map-render.js";
 
 const PAPER = "rgb(236,228,208)";
@@ -211,7 +212,9 @@ export class DraftCut {
     this.spec = spec;
     this.mapShots = new Map((spec?.shots ?? []).map((s) => [s.number, s]));
     this.painter = spec ? new ShotPainter(canvas, spec, assets) : null;
+    if (this.painter) this.painter.noMark = true; // the brand pack's corner mark replaces the map's
     this.captions = new Map(board.shots.map((s) => [s.number, captionChunks(s.narration)]));
+    this.chapters = chapterTimes(board); // brand pack lower-thirds (D-080)
     this.seconds = Math.ceil(board.shots.reduce((m, s) => Math.max(m, s.end), 0) * FPS) / FPS;
   }
   shotAt(t) {
@@ -262,6 +265,8 @@ export class DraftCut {
       const at = captionAt(chunks, local / dur);
       if (at) drawCaption(this.g, chunks[at.chunk], at.word);
     }
+    // the brand pack: opening sting, corner mark, chapter lower-thirds, end card (D-080)
+    if (!this.noCaptions) drawBrand(this.g, t, this.seconds, { W, H, chapters: this.chapters, lang: this.burmese ? "my" : "en", clip: this.board.parent !== undefined && this.board.parent !== this.board.requestId });
     // short fade from paper at the very start and to paper at the very end
     const edge = Math.min(easeOut(t / 0.3), easeOut((this.seconds - t) / 0.4));
     if (edge < 1) {
@@ -286,6 +291,16 @@ export async function makeThumbnail(cut, canvas, title, sub) {
   shade.addColorStop(1, "rgba(0,0,0,0.78)");
   g.fillStyle = shade;
   g.fillRect(0, 0, 1280, 720);
+  // brand mark top-left, the same on every thumbnail (D-080)
+  drawEmblem(g, 64, 62, 30);
+  g.textAlign = "left";
+  g.textBaseline = "middle";
+  g.font = "700 34px Cinzel, Georgia, serif";
+  g.lineWidth = 8;
+  g.strokeStyle = "rgba(0,0,0,0.85)";
+  g.strokeText(BRAND.name, 108, 64);
+  g.fillStyle = BRAND.paper;
+  g.fillText(BRAND.name, 108, 64);
   g.textAlign = "left";
   g.textBaseline = "alphabetic";
   const words = String(title || "").toUpperCase().split(/\s+/).filter(Boolean);

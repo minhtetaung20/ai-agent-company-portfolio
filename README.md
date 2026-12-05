@@ -31,6 +31,10 @@ deleted without the owner's approval, and every paid step stays inside a monthly
 | **Rehearsal** | One command runs the whole night path (plan → script → long and clip storyboards → maps → voice → drafts through a real server → release slots → phone approval → packages) in a throwaway copy with stand-in providers; it is also a test. |
 | **Chief on the phone** | Free text to the bot reaches the Chief agent (same conversation as the laptop page); actions that change records come back as ✅/❌ cards and run only when pressed. |
 | **Credit guard** | Paid media jobs check per-video, monthly and keep-at-least limits against the provider's live balance before spending; refusals reach the phone; estimates vs real use are tracked for drift. |
+| **Auto-upload** | Approved videos go to YouTube (private + publishAt, AI disclosure, captions, thumbnail) and a Facebook Page (scheduled, never Story) through the platforms' OAuth; Undo deletes the scheduled upload. |
+| **QC agent** | Claude reviews script, Burmese lines, caption and thumbnail before the phone card and adds one QC line; it never decides. |
+| **YouTube Insights** | Weekly Analytics pull with the biggest retention drop, sent to the phone and given to the Chief. |
+| **Brand pack** | Opening sting, corner mark, chapter lower-thirds, end card and thumbnail emblem drawn on every draft. |
 | **Policy watch** | Daily RSS read of official platform blogs and narrow news searches; new rule and monetization headlines go to the owner's phone. |
 | **Phone review** | Each video reaches the owner's phone as a small preview (encoded in the same WebCodecs pass) with Approve/Reject buttons; only the owner's own chat is obeyed, and an approval sends the caption and posting steps back. |
 | **Notify** | One-way phone notices (Telegram) when a video waits for review, a review is late, numbers are due, errors appear or the budget runs low; deduplicated, rate-limited, held during quiet hours, token kept in Windows Credential Manager. |
@@ -66,7 +70,7 @@ coffee breaks, the city follows Japan's time, season and live weather, and each 
 - **Frame-exact video in the browser**: frames are drawn at exact timestamps and encoded with WebCodecs, so a slow laptop takes longer but never drops frames; audio is mixed and loudness-normalised in JavaScript.
 - **Playbook as code**: platform rules (length, captions, AI labels, safe areas, loudness) live in a versioned rules file and block releases that break them.
 - **Decision log**: every behaviour change is recorded with its reason and consequence (`docs/DECISIONS.md`, 60+ entries).
-- **Tests**: 421 automated tests (`node --test`) covering money limits, security checks, pipelines and pages.
+- **Tests**: 428 automated tests (`node --test`) covering money limits, security checks, pipelines and pages.
 
 ## Repository layout
 

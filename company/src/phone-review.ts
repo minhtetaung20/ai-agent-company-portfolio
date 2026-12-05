@@ -27,6 +27,7 @@ import { confirmRenewal, nextRenewal, stopSubscription, subscriptions } from "./
 import { applyMoneyChoice, handleMoneyText, handleReceiptPhoto, type FileGet, type PhotoMessage } from "./phone-money.ts";
 import type { AnthropicTransport } from "./anthropic-text.ts";
 import { applyChiefChoice, handleChiefText, type AskChief } from "./phone-chief.ts";
+import { qcFor, qcLine, qcPending, readQcSettings, runQc } from "./qc.ts";
 
 type Card = { type: "card"; key: string; reviewId: string; messageId: number; withVideo: boolean; time: string };
 type Pending = { type: "pending"; key: string; area: string; promptId: number; time: string };
@@ -118,12 +119,14 @@ export function previewFor(dataDir: string, view: ReviewView): string | undefine
   return size > 0 && size <= TELEGRAM_VIDEO_LIMIT ? file : undefined;
 }
 
-function cardText(view: ReviewView): string {
+function cardText(view: ReviewView, dataDir?: string): string {
+  const qc = dataDir !== undefined ? qcLine(dataDir, view.id) : "";
   const lines = [
     `📋 Review: ${view.requestId} (${PLATFORM_NAME[view.platform] ?? view.platform})`,
     `တင်မယ့်အချိန်: ${view.publishAt.replace("T", " ")}`,
     `စစ်ရမယ့်နောက်ဆုံးအချိန်: ${view.dueAt.replace("T", " ")}`,
     "",
+    ...(qc ? [qc, ""] : []),
     view.caption.slice(0, 600),
   ];
   return lines.join("\n").slice(0, 1000);
@@ -140,7 +143,7 @@ function decidedButtons(key: string, decision: "approved" | "rejected"): Record<
 
 // Sends a card for every waiting review that has none yet. A review whose phone copy is not there yet waits up
 // to 10 minutes for it (the draft saves it first), then gets a text card.
-export async function sendCards(eventLog: string, bot: Bot, now = new Date()): Promise<number> {
+export async function sendCards(eventLog: string, bot: Bot, now = new Date(), hasKey = false): Promise<number> {
   const dataDir = dirname(eventLog);
   const settings = readNotifySettings(dataDir);
   if (settings === null || quietNow(now)) return 0;
@@ -150,17 +153,18 @@ export async function sendCards(eventLog: string, bot: Bot, now = new Date()): P
     const key = randomBytes(6).toString("base64url").slice(0, 8);
     const file = previewFor(dataDir, view);
     if (file === undefined && now.getTime() - Date.parse(view.createdAt) < 10 * 60_000) continue;
+    if (qcPending(dataDir, view, hasKey, now)) continue; // the quality check is still running (D-080)
     let reply;
     if (file !== undefined) {
       const form = new FormData();
       form.set("chat_id", settings.chatId);
-      form.set("caption", cardText(view));
+      form.set("caption", cardText(view, dataDir));
       form.set("supports_streaming", "true");
       form.set("reply_markup", JSON.stringify(buttons(key)));
       form.set("video", new Blob([readFileSync(file)], { type: "video/mp4" }), `${view.id}.mp4`);
       reply = await bot("sendVideo", form, AbortSignal.timeout(5 * 60_000));
     } else {
-      reply = await bot("sendMessage", { chat_id: settings.chatId, text: `${cardText(view)}\n\n(Video ကို laptop ရဲ့ Review page မှာ ကြည့်ပါ)`, reply_markup: buttons(key) });
+      reply = await bot("sendMessage", { chat_id: settings.chatId, text: `${cardText(view, dataDir)}\n\n(Video ကို laptop ရဲ့ Review page မှာ ကြည့်ပါ)`, reply_markup: buttons(key) });
     }
     const messageId = Number((reply.result as { message_id?: unknown } | null)?.message_id);
     if (!reply.ok || !Number.isInteger(messageId)) {
@@ -441,8 +445,17 @@ export function phoneReviewLoop(eventLog: string, token: string | undefined, fet
   const money: MoneyTools = { getFile: makeFileGet(token, fetchImpl), ...(extra.apiKey !== undefined ? { apiKey: extra.apiKey } : {}), ...(extra.askChief !== undefined ? { askChief: extra.askChief } : {}) };
   let running = true;
   const controller = new AbortController();
+  let checking = false;
   const cardTimer = setInterval(() => {
-    void sendCards(eventLog, bot, now()).catch((error: unknown) => recordError(eventLog, "phone review", error, now()));
+    // the quality check (D-080): one waiting video at a time, before its card
+    if (!checking && extra.apiKey !== undefined && readQcSettings(dataDir).enabled) {
+      const view = reviewViews(dataDir, now()).find((v) => v.status === "waiting" && qcFor(dataDir, v.id) === undefined && now().getTime() - Date.parse(v.createdAt) < 24 * 3600_000);
+      if (view !== undefined) {
+        checking = true;
+        void runQc(eventLog, view, { apiKey: extra.apiKey, now: now() }).catch((error: unknown) => recordError(eventLog, "quality check", error, now())).finally(() => { checking = false; });
+      }
+    }
+    void sendCards(eventLog, bot, now(), extra.apiKey !== undefined).catch((error: unknown) => recordError(eventLog, "phone review", error, now()));
     void sendRenewalCards(eventLog, bot, now()).catch((error: unknown) => recordError(eventLog, "plan renewal", error, now()));
   }, 60_000);
   cardTimer.unref();

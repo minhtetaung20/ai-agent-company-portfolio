@@ -12,7 +12,7 @@ import type { ReviewView } from "./review.ts";
 
 export type ScriptSections = { title: string; caption: string; hashtags: string; myTitle: string; myLines: string[]; myCaption: string; sources: string };
 
-function section(text: string, heading: string): string {
+export function section(text: string, heading: string): string {
   const start = text.indexOf(`## ${heading}`);
   if (start < 0) return "";
   const rest = text.slice(start + heading.length + 3);

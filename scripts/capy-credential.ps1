@@ -63,3 +63,8 @@ $CapyNotifyTarget = "capy-company/notify-bot-token"
 function Get-CapyNotifyToken { [CapyCred]::Read($CapyNotifyTarget) }
 function Set-CapyNotifyToken([string]$token) { [CapyCred]::Write($CapyNotifyTarget, $token) }
 function Remove-CapyNotifyToken { [CapyCred]::Delete($CapyNotifyTarget) }
+
+# Auto-upload (D-080): the YouTube OAuth client and refresh token, and the Facebook Page token, the same way.
+function Get-CapySecret([string]$name) { [CapyCred]::Read("capy-company/" + $name) }
+function Set-CapySecret([string]$name, [string]$value) { [CapyCred]::Write("capy-company/" + $name, $value) }
+function Remove-CapySecret([string]$name) { [CapyCred]::Delete("capy-company/" + $name) }

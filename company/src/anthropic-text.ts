@@ -76,7 +76,14 @@ export type AnthropicTransport = (request: {
   method: "POST";
   headers: Record<string, string>;
   body: string;
+  // how long this call may take: longer answers need longer (D-080; 30 s cut the long shot plan)
+  timeoutMs?: number;
 }) => Promise<{ status: number; body: string }>;
+
+// About 25 output tokens a second is a slow day; never under 30 s, never over 10 minutes.
+export function callTimeoutMs(maxTokens: number): number {
+  return Math.min(600_000, Math.max(CALL_TIMEOUT_MS, 30_000 + Math.ceil(maxTokens / 25) * 1000));
+}
 
 export type AnthropicResult = {
   text: string;
@@ -96,7 +103,7 @@ export function platformTransport(): AnthropicTransport {
       method: request.method,
       headers: request.headers,
       body: request.body,
-      signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+      signal: AbortSignal.timeout(request.timeoutMs ?? CALL_TIMEOUT_MS),
     });
     return { status: response.status, body: await response.text() };
   };
@@ -146,6 +153,7 @@ export async function requestClaudeMessage(
         "x-api-key": input.apiKey,
       },
       body,
+      timeoutMs: callTimeoutMs(input.maxTokens),
     });
   } catch {
     throw new Error(FAILED);

@@ -9,6 +9,7 @@ export const MAP_ASSETS = fileURLToPath(new URL("../../assets/maps/", import.met
 export const FONT_ASSETS = fileURLToPath(new URL("../../assets/fonts/", import.meta.url));
 export const RENDER_SCRIPT = fileURLToPath(new URL("../public/map-render.js", import.meta.url));
 export const DRAFT_SCRIPT = fileURLToPath(new URL("../public/draft-cut.js", import.meta.url));
+export const BRAND_SCRIPT = fileURLToPath(new URL("../public/brand.js", import.meta.url));
 export const RENDER_BODY_LIMIT = 400 * 1024 * 1024;
 
 const ASSET_TYPES: Record<string, string> = { ".jpg": "image/jpeg", ".png": "image/png", ".json": "application/json", ".ttf": "font/ttf" };
@@ -195,7 +196,7 @@ button{font:600 16px system-ui;padding:10px 16px;border-radius:10px;border:0;bac
 
 // ---- draft cut: the whole video put together (maps drawn, other shots as placeholders, subtitles) ----
 
-export type DraftBoard = { requestId: string; topic: string; totalSeconds: number; aspect?: "9:16" | "16:9"; format?: string; parent?: string; thumbnail?: string; shots: { number: number; start: number; end: number; media: string; type: string; onScreen: string; prompt: string; narration: string }[] };
+export type DraftBoard = { requestId: string; topic: string; totalSeconds: number; aspect?: "9:16" | "16:9"; format?: string; parent?: string; thumbnail?: string; chapters?: { title: string; line: number }[]; shots: { number: number; start: number; end: number; media: string; type: string; onScreen: string; prompt: string; narration: string }[] };
 
 export function draftInfo(paths: MapPaths, id: string, lang = "en"): { file: string; bytes: number; savedAt: string } | undefined {
   if (!SPEC_ID.test(id)) return undefined;

@@ -71,6 +71,12 @@ $env:OFFICE_PORT = "$port"
 $notifyToken = Get-CapyNotifyToken
 if (-not [string]::IsNullOrWhiteSpace($notifyToken)) { $env:CAPY_NOTIFY_TOKEN = $notifyToken }
 Remove-Variable notifyToken
+# Auto-upload (optional, D-080): YouTube and Facebook sign-ins for this window only.
+foreach ($pair in @(@("youtube-client", "CAPY_YT_CLIENT"), @("youtube-refresh", "CAPY_YT_REFRESH"), @("facebook-page-token", "CAPY_FB_PAGE_TOKEN"))) {
+  $secret = Get-CapySecret $pair[0]
+  if (-not [string]::IsNullOrWhiteSpace($secret)) { Set-Item -Path ("Env:" + $pair[1]) -Value $secret }
+}
+Remove-Variable secret -ErrorAction SilentlyContinue
 
 # The laptop's own location, for the live weather in the city view. Windows asks for it only if location is
 # turned on for apps; it is rounded to about 1 km and never leaves the laptop except to the weather service.
@@ -127,6 +133,9 @@ try {
   Remove-Item Env:TEXT_RUN_MODE -ErrorAction SilentlyContinue
   Remove-Item Env:OFFICE_PORT -ErrorAction SilentlyContinue
   Remove-Item Env:CAPY_NOTIFY_TOKEN -ErrorAction SilentlyContinue
+  Remove-Item Env:CAPY_YT_CLIENT -ErrorAction SilentlyContinue
+  Remove-Item Env:CAPY_YT_REFRESH -ErrorAction SilentlyContinue
+  Remove-Item Env:CAPY_FB_PAGE_TOKEN -ErrorAction SilentlyContinue
   Remove-Item Env:OFFICE_LAT -ErrorAction SilentlyContinue
   Remove-Item Env:OFFICE_LON -ErrorAction SilentlyContinue
 }

@@ -95,6 +95,8 @@ import { readStoryboard, renderStoryboardPage, renderStudioList, studioPaths, ty
 import { placeFrom, weatherWatcher, type WeatherFetch } from "./weather.ts";
 import { notifyState, notifyWatcher, queueNotice, type NotifyFetch } from "./notify.ts";
 import { phoneReviewLoop } from "./phone-review.ts";
+import { credentialsFromEnv, publishLoop, publishStatus } from "./publish.ts";
+import { insightsLine } from "./insights.ts";
 import { slotsFor } from "./release-plan.ts";
 import { renderPolicyPage } from "./policy-watch.ts";
 import { draftQueue } from "./draft-queue.ts";
@@ -113,7 +115,7 @@ import { AnalyticsError, analyticsDue, analyze, parseRetention, parseRetentionCs
 import { renderAnalyticsPage } from "./analytics-page.ts";
 import { InboxError, addComments, decideReply, inboxItems } from "./inbox.ts";
 import { renderInboxPage } from "./inbox-page.ts";
-import { DRAFT_SCRIPT, MapSpecError, PREVIEW_BODY_LIMIT, RENDER_BODY_LIMIT, RENDER_SCRIPT, THUMB_BODY_LIMIT, saveThumbnail, assetFile, draftInfo, recordRenderStatus, listRenders, mapPaths, readMapSpec, renderDraftPage, renderMapPage, saveDraft, savePreview, saveRender, type DraftBoard } from "./map-render.ts";
+import { BRAND_SCRIPT, DRAFT_SCRIPT, MapSpecError, PREVIEW_BODY_LIMIT, RENDER_BODY_LIMIT, RENDER_SCRIPT, THUMB_BODY_LIMIT, saveThumbnail, assetFile, draftInfo, recordRenderStatus, listRenders, mapPaths, readMapSpec, renderDraftPage, renderMapPage, saveDraft, savePreview, saveRender, type DraftBoard } from "./map-render.ts";
 import { talkToChief, type ChiefTurn } from "./chief.ts";
 import { renderChiefPage } from "./chief-page.ts";
 import { MoneyError, addMoney, moneySummary, renderMoneyPage, type MoneySummary } from "./money.ts";
@@ -395,6 +397,8 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
     if (key === undefined) return { ok: false, reason: "off", results: [], held: [] };
     return talkToChief({ eventLog: filePath, message, context: companyContext(), today: ownerToday(at), now, live: true, apiKey: key, holdActions: true });
   };
+  // Auto-upload to YouTube and Facebook (D-080): approved videos, scheduled, deleted again on Undo.
+  const publisher = publishLoop(filePath, credentialsFromEnv(env), now);
   const phoneReview = phoneReviewLoop(filePath, env.CAPY_NOTIFY_TOKEN, options.notifyFetch, now, { ...(liveKey(env) !== undefined ? { apiKey: liveKey(env)! } : {}), askChief });
   const tokens = new Map<string, StoredToken>();
   const chiefTokens = new Map<string, number>();
@@ -458,6 +462,7 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
       weather.stop();
       notices.stop();
       phoneReview.stop();
+      publisher.stop();
       clearInterval(backupTimer);
       server.close((error) => {
         if (error !== undefined) {
@@ -1346,6 +1351,8 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
     }
     if (money !== null) lines.push(`Money this month: income ¥${money.incomeMonth}, costs ¥${money.costMonth}, profit ¥${money.profitMonth}; today income ¥${money.incomeToday}.`);
     lines.push(`Health: ${checks.filter((c) => !c.ok).map((c) => c.name).join(", ") || "all fine"}.`);
+    lines.push(insightsLine(dirname(filePath)));
+    lines.push(`Scheduled uploads: ${publishStatus(dirname(filePath), now())}`);
     try {
       const reviews = reviewSummary(dirname(filePath), now());
       lines.push(`Videos waiting for the owner's review: ${reviews.waiting} (overdue ${reviews.overdue.length}).`);
@@ -1800,6 +1807,10 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
     }
     if (request.method === "GET" && url.pathname === "/draft-cut.js") {
       send(response, staticFile(DRAFT_SCRIPT));
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/brand.js") {
+      send(response, staticFile(BRAND_SCRIPT));
       return;
     }
     const audioAsset = /^\/audio-asset\/([a-z0-9][a-z0-9-]{0,59})\.json$/.exec(url.pathname);
