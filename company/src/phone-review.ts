@@ -151,18 +151,26 @@ function decidedButtons(key: string, decision: "approved" | "rejected"): Record<
 
 // Sends a card for every waiting review that has none yet. A review whose phone copy is not there yet waits up
 // to 10 minutes for it (the draft saves it first), then gets a text card.
+// Reviews whose card is being uploaded right now. On the phone hotspot a 30 MB video card can take more than
+// the one-minute timer, and the card is recorded only once Telegram has it: without this the next minute sent
+// the same video again (the first long video went out about 80 times, 2026-12-05).
+const sendingCards = new Set<string>();
+
 export async function sendCards(eventLog: string, bot: Bot, now = new Date(), hasKey = false): Promise<number> {
   const dataDir = dirname(eventLog);
   const settings = readNotifySettings(dataDir);
   if (settings === null || quietNow(now)) return 0;
   const carded = new Set(rows(dataDir).filter((r): r is Card => r.type === "card").map((r) => r.reviewId));
   let sent = 0;
-  for (const view of reviewViews(dataDir, now).filter((v) => v.status === "waiting" && !carded.has(v.id))) {
+  for (const view of reviewViews(dataDir, now).filter((v) => v.status === "waiting" && !carded.has(v.id) && !sendingCards.has(v.id))) {
+    if (rows(dataDir).some((r) => r.type === "card" && r.reviewId === view.id)) continue; // carded meanwhile
     const key = randomBytes(6).toString("base64url").slice(0, 8);
     const file = previewFor(dataDir, view);
     if (file === undefined && now.getTime() - Date.parse(view.createdAt) < 10 * 60_000) continue;
     if (qcPending(dataDir, view, hasKey, now)) continue; // the quality check is still running (D-080)
     let reply;
+    sendingCards.add(view.id);
+    try {
     if (file !== undefined) {
       const form = new FormData();
       form.set("chat_id", settings.chatId);
@@ -181,6 +189,9 @@ export async function sendCards(eventLog: string, bot: Bot, now = new Date(), ha
     }
     write(dataDir, { type: "card", key, reviewId: view.id, messageId, withVideo: file !== undefined, time: now.toISOString() });
     sent += 1;
+    } finally {
+      sendingCards.delete(view.id);
+    }
   }
   return sent;
 }
@@ -459,6 +470,7 @@ export function phoneReviewLoop(eventLog: string, token: string | undefined, fet
   let running = true;
   const controller = new AbortController();
   let checking = false;
+  let carding = false;
   const cardTimer = setInterval(() => {
     if (!netState().online) return; // everything here needs the internet; it waits (D-081)
     // the quality check (D-080): one waiting video at a time, before its card
@@ -470,8 +482,21 @@ export function phoneReviewLoop(eventLog: string, token: string | undefined, fet
         void runQc(eventLog, view, { apiKey: extra.apiKey, now: now() }).catch((error: unknown) => recordError(eventLog, "quality check", error, now())).finally(() => { checking = false; clearBusy("qc"); });
       }
     }
-    void sendCards(eventLog, bot, now(), extra.apiKey !== undefined).catch((error: unknown) => recordError(eventLog, "phone review", error, now()));
-    void sendRenewalCards(eventLog, bot, now()).catch((error: unknown) => recordError(eventLog, "plan renewal", error, now()));
+    // one round at a time: a slow upload must not start a second round that sends the same cards again
+    if (carding) return;
+    carding = true;
+    void (async () => {
+      try {
+        await sendCards(eventLog, bot, now(), extra.apiKey !== undefined);
+      } catch (error) {
+        recordError(eventLog, "phone review", error, now());
+      }
+      try {
+        await sendRenewalCards(eventLog, bot, now());
+      } catch (error) {
+        recordError(eventLog, "plan renewal", error, now());
+      }
+    })().finally(() => { carding = false; });
   }, 60_000);
   cardTimer.unref();
   const poll = async (): Promise<void> => {

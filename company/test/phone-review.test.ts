@@ -200,3 +200,27 @@ test("undoing a Reject turns off its new lessons and sets aside an unwritten scr
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a slow upload is not sent again by the next round (the 80-copies bug on the hotspot)", async () => {
+  const { dir, log, drafts } = setup();
+  try {
+    writeFileSync(join(drafts, "ba-x.preview.mp4"), Buffer.from("....ftypisom-small"));
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => { release = r; });
+    const calls: string[] = [];
+    const slow: Bot = async (method) => {
+      calls.push(method);
+      await gate; // the upload takes longer than the one-minute timer
+      return { ok: true, status: 200, result: { message_id: 7 } };
+    };
+    const first = sendCards(log, slow, NOON);
+    const second = await sendCards(log, slow, NOON);
+    assert.equal(second, 0, "the card already on its way is not sent twice");
+    release();
+    assert.equal(await first, 1);
+    assert.equal(await sendCards(log, slow, NOON), 0);
+    assert.deepEqual(calls, ["sendVideo"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
