@@ -13,6 +13,16 @@
 # Uploads never go to your Story. To take the access back later: Facebook -> Settings -> Business integrations.
 
 $ErrorActionPreference = "Stop"
+# Any unexpected error: show it (secrets are never in these messages), keep it in a log, and keep the window open.
+trap {
+  $msg = "" + $_.Exception.Message + " (line " + $_.InvocationInfo.ScriptLineNumber + ")"
+  try { Add-Content -Path (Join-Path (Split-Path -Parent $PSScriptRoot) "company\data\setup-facebook.log") -Value ((Get-Date).ToString("s") + " " + $msg) } catch { }
+  Write-Host ""
+  Write-Host ("Something went wrong: " + $msg)
+  Write-Host "Nothing new was saved. Send a screenshot of this window to Claude."
+  Read-Host "Press Enter to close" | Out-Null
+  exit 1
+}
 function Stop-Setup([string]$message) {
   Write-Host ""
   Write-Host $message
