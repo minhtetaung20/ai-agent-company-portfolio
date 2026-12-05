@@ -222,3 +222,21 @@ test("the weekly long video is planned on Monday with its own ceiling, inside th
 
 void existsSync;
 void utimesSync;
+
+test("real-run fixes: fewer shots than lines drop no line; clip fields lose their labels; clips and chapters follow the lines", async () => {
+  const { assignLines, shotForLine, clipBoards } = await import("../src/video-studio.ts");
+  const { parseClipPlan, narrationLineCount } = await import("../src/script-desk.ts");
+  const lines = Array.from({ length: 10 }, (_, i) => `Line ${i + 1}.`);
+  const plan = Array.from({ length: 4 }, (_, i) => ({ number: i + 1, start: i * 5, end: i * 5 + 5 }));
+  const shots = assignLines(plan, lines);
+  assert.deepEqual(shots.map((s) => s.lines), [[1, 2], [3, 5], [6, 7], [8, 10]]);
+  assert.equal(shots.map((s) => s.narration).join(" "), lines.join(" "), "every line is spoken");
+  assert.equal(shotForLine(shots, 6)?.number, 3);
+  assert.deepEqual(assignLines([{ number: 1 }, { number: 2 }, { number: 3 }], ["a", "b"]).map((s) => [s.narration, s.lines]), [["a", [1, 1]], ["b", [2, 2]], ["", undefined]]);
+  const clips = parseClipPlan("Clip 1 | lines 3-7 | hook: A trap. | title: The Trap | caption: It worked.");
+  assert.deepEqual([clips[0]!.hook, clips[0]!.title, clips[0]!.caption], ["A trap.", "The Trap", "It worked."]);
+  assert.equal(narrationLineCount("Title: X\nNarration:\n1. One.\n2. Two.\nDescription: d"), 2);
+  const long = { requestId: "ba-l", topic: "t", format: "long", aspect: "16:9", clips, chapters: [], mode: "mock", provider: "mock", createdAt: "", targetSeconds: 20, totalSeconds: 20, shots: shots.map((s) => ({ ...s, type: "map zoom", media: "map", onScreen: "", prompt: "" })), counts: { map: 4, image: 0, clip: 0 }, checks: [], creditsUsed: 0 };
+  const [clip] = clipBoards(long as never, new Date());
+  assert.deepEqual(clip!.shots.slice(1).map((s) => s.sourceShot), [2, 3], "lines 3-7 are carried by shots 2 (3-5) and 3 (6-7)");
+});

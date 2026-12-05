@@ -34,7 +34,8 @@ export type ReviewDecision = { id: string; decision: "approved" | "rejected"; re
 
 type ReviewUndo = { id: string; time: string; undid: "approved" | "rejected" };
 
-type ReviewRecord = ({ type: "package" } & ReviewPackage) | ({ type: "decision" } & ReviewDecision) | ({ type: "undo" } & ReviewUndo);
+type ReviewWithdraw = { id: string; time: string; reason: string };
+type ReviewRecord = ({ type: "package" } & ReviewPackage) | ({ type: "decision" } & ReviewDecision) | ({ type: "undo" } & ReviewUndo) | ({ type: "withdraw" } & ReviewWithdraw);
 
 export type ReviewView = ReviewPackage & {
   status: "waiting" | "approved" | "rejected";
@@ -114,10 +115,20 @@ export function reviewViews(dataDir: string, now = new Date()): ReviewView[] {
         view.status = "waiting";
         delete view.decision;
       }
+    } else if (r.type === "withdraw") {
+      views.delete(r.id); // taken back before review (for example a draft made from a faulty storyboard)
     }
   }
   void now;
   return [...views.values()].sort((a, b) => a.publishAt.localeCompare(b.publishAt));
+}
+
+// Takes back every waiting review of a video (D-080): it disappears from the review list and the phone cards
+// stop working. Decided reviews are not touched. Returns the ids taken back.
+export function withdrawWaiting(dataDir: string, requestId: string, reason: string, now = new Date()): string[] {
+  const ids = reviewViews(dataDir, now).filter((v) => (v.requestId === requestId || v.requestId.startsWith(`${requestId}-c`)) && v.status === "waiting").map((v) => v.id);
+  for (const id of ids) append(dataDir, { type: "withdraw", id, time: now.toISOString(), reason: reason.slice(0, 200) });
+  return ids;
 }
 
 // Sends a finished video to the owner for review.

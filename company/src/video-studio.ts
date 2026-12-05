@@ -23,7 +23,26 @@ export type Shot = {
   onScreen: string;
   prompt: string;
   narration: string;
+  lines?: [number, number]; // the narration lines (1-based, inclusive) this shot carries, when shots were grouped
 };
+
+// One shot per narration line is the plan. When the shot planner gives fewer shots than lines, no line is
+// dropped: the lines are shared out in order over the shots (D-080; the first real long script had 103 shots
+// for 130 lines, and the missing 27 lines would have been silent). Extra shots get no narration.
+export function assignLines<T extends object>(plan: T[], lines: string[]): (T & { narration: string; lines?: [number, number] })[] {
+  if (plan.length === 0) return [];
+  if (plan.length >= lines.length) return plan.map((shot, i) => ({ ...shot, narration: lines[i] ?? "", ...(i < lines.length ? { lines: [i + 1, i + 1] as [number, number] } : {}) }));
+  return plan.map((shot, k) => {
+    const from = Math.floor((k * lines.length) / plan.length);
+    const to = Math.floor(((k + 1) * lines.length) / plan.length);
+    return { ...shot, narration: lines.slice(from, to).join(" "), lines: [from + 1, to] as [number, number] };
+  });
+}
+
+// The shot that carries a narration line (for chapters and clips).
+export function shotForLine<S extends { number: number; lines?: [number, number] }>(shots: S[], line: number): S | undefined {
+  return shots.find((s) => (s.lines ? s.lines[0] <= line && line <= s.lines[1] : s.number === line));
+}
 
 // format: "short" (vertical, one video), "long" (16:9 weekly YouTube video with chapters and a clip plan) or
 // "clip" (a vertical 65-90 s clip cut from a long video, D-074). Missing means short.
@@ -119,7 +138,7 @@ export function buildStoryboard(request: ScriptRequest, sections: ReadonlyMap<Sc
   if (request.format === "long") return buildLongStoryboard(request, sections, now, provider);
   const plan = parseShotPlan(sections.get("shot_planner") ?? "");
   const lines = narrationLines(sections.get("scriptwriter") ?? "");
-  const shots: Shot[] = plan.map((shot, index) => ({ ...shot, narration: lines[index] ?? "" }));
+  const shots: Shot[] = assignLines(plan, lines);
   const totalSeconds = shots.length === 0 ? 0 : Math.max(...shots.map((shot) => shot.end));
   const counts: Record<ShotMedia, number> = { map: 0, image: 0, clip: 0 };
   for (const shot of shots) counts[shot.media] += 1;
@@ -158,13 +177,13 @@ function countMedia(shots: Shot[]): Record<ShotMedia, number> {
 function buildLongStoryboard(request: ScriptRequest, sections: ReadonlyMap<ScriptRole, string>, now: Date, provider: string): Storyboard {
   const plan = parseShotPlan(sections.get("shot_planner") ?? "");
   const lines = narrationLines(sections.get("scriptwriter") ?? "");
-  const shots: Shot[] = plan.map((shot, index) => ({ ...shot, narration: lines[index] ?? "" }));
+  const shots: Shot[] = assignLines(plan, lines);
   const totalSeconds = shots.length === 0 ? 0 : Math.max(...shots.map((shot) => shot.end));
   const chapters = parseChapters(sections.get("scriptwriter") ?? "");
   const clips = parseClipPlan(sections.get("clip_editor") ?? "").filter((c) => c.toLine <= lines.length).slice(0, 7);
   const checks: string[] = [];
   if (shots.length === 0) checks.push("No shots could be read from the shot plan.");
-  if (shots.length > 0 && shots.length !== lines.length) checks.push(`${shots.length} shots for ${lines.length} narration lines.`);
+  if (shots.length > 0 && shots.length !== lines.length) checks.push(`${shots.length} shots for ${lines.length} narration lines${shots.length < lines.length ? " (lines shared out over the shots; none dropped)" : ""}.`);
   if (shots.length > 0 && (totalSeconds < 480 || totalSeconds > 720)) checks.push(`Runs ${totalSeconds} s; a long video runs 8 to 12 minutes.`);
   if (chapters.length < 5) checks.push(`${chapters.length} chapters; a long video has 5 to 7.`);
   if (clips.length < 5) checks.push(`${clips.length} clips in the clip plan; a long video gives 5 to 7.`);
@@ -189,7 +208,8 @@ function buildLongStoryboard(request: ScriptRequest, sections: ReadonlyMap<Scrip
 export function clipBoards(long: Storyboard, now: Date): Storyboard[] {
   if (boardFormat(long) !== "long" || long.clips === undefined) return [];
   return long.clips.map((c) => {
-    const picked = long.shots.filter((s) => s.number >= c.fromLine && s.number <= c.toLine);
+    // the shots that carry the clip's lines
+    const picked = long.shots.filter((s) => { const [a, b] = s.lines ?? [s.number, s.number]; return a <= c.toLine && b >= c.fromLine; });
     const first = picked[0];
     const hookShot: Shot | undefined = first === undefined ? undefined : { ...first, number: 1, start: 0, end: 3, narration: c.hook, onScreen: c.hook.toUpperCase().slice(0, 40) };
     let t = hookShot?.end ?? 0;

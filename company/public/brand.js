@@ -158,7 +158,8 @@ export function chapterTimes(board) {
   const chapters = Array.isArray(board.chapters) ? board.chapters : [];
   return chapters
     .map((c) => {
-      const shot = board.shots.find((s) => s.number === c.line) ?? board.shots.find((s) => s.number >= c.line);
+      const has = (s) => (Array.isArray(s.lines) ? s.lines[0] <= c.line && c.line <= s.lines[1] : s.number === c.line);
+      const shot = board.shots.find(has) ?? board.shots.find((s) => s.number >= c.line);
       return shot ? { title: String(c.title).slice(0, 80), start: shot.start } : null;
     })
     .filter(Boolean);

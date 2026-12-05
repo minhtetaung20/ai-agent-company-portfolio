@@ -5,6 +5,7 @@
 //    AI-label decision and step-by-step posting notes in Burmese (playbook section 7, item 8).
 // Nothing is posted: the owner posts (playbook section 13).
 
+import { shotForLine } from "./video-studio.ts";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -30,7 +31,7 @@ function field(text: string, name: string): string {
 }
 
 // Long videos (D-074): the YouTube description, the chapter list and the clip a clip board was cut from.
-type BoardInfo = { format?: string; parent?: string; chapters?: { title: string; line: number }[]; clip?: { title: string; caption: string; hook: string } };
+type BoardInfo = { format?: string; parent?: string; chapters?: { title: string; line: number }[]; shots?: { number: number; lines?: [number, number] }[]; clip?: { title: string; caption: string; hook: string } };
 type TimelineInfo = { shots: { number: number; start: number }[]; chunks: { text: string; start: number; duration: number }[] };
 
 function content(dataDir: string): string {
@@ -171,7 +172,9 @@ export function buildPackage(dataDir: string, view: ReviewView, opts: { realisti
     writeFileSync(join(dir, "title.txt"), `${(s.title || view.requestId).slice(0, 100)}\n`, "utf8");
     const board = boardInfo(dataDir, view.requestId);
     const timeline = timelineInfo(dataDir, view.requestId);
-    const chapters = view.platform === "youtube" ? chapterLines(board?.chapters ?? [], timeline) : [];
+    // a chapter starts at the shot carrying its line (shots can carry several lines, D-080)
+    const atShot = (board?.chapters ?? []).map((c) => ({ title: c.title, line: board?.shots ? (shotForLine(board.shots, c.line)?.number ?? c.line) : c.line }));
+    const chapters = view.platform === "youtube" ? chapterLines(atShot, timeline) : [];
     // the script's description already lists the chapter titles; with times they become YouTube chapters
     const intro = (s.description || s.caption).split("\n").filter((l) => !/^\s*Sources?:/i.test(l)).join("\n").trim();
     const parentTitle = board?.parent !== undefined ? scriptSections(dataDir, board.parent).title : "";

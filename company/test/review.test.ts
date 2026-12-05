@@ -156,3 +156,27 @@ test("the Review and Lessons pages: send, watch (with seeking), reject with reas
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("withdraw: waiting reviews of a video and its clips are taken back; decided ones stay", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { createPackage, decide, reviewViews, withdrawWaiting } = await import("../src/review.ts");
+  const dir = mkdtempSync(join(tmpdir(), "withdraw-"));
+  try {
+    const data = join(dir, "company", "data");
+    const drafts = join(dir, "content", "battle-atlas", "drafts");
+    mkdirSync(data, { recursive: true });
+    mkdirSync(drafts, { recursive: true });
+    for (const f of ["ba-l.mp4", "ba-l-c1.mp4", "ba-o.mp4"]) writeFileSync(join(drafts, f), "x");
+    const now = new Date("2026-12-05T06:00:00Z");
+    const a = createPackage(data, { requestId: "ba-l", platform: "youtube", publishAt: "2026-12-06T23:00", caption: "a" }, now);
+    createPackage(data, { requestId: "ba-l-c1", platform: "tiktok", publishAt: "2026-12-07T09:00", caption: "b" }, now);
+    const o = createPackage(data, { requestId: "ba-o", platform: "tiktok", publishAt: "2026-12-08T09:00", caption: "c" }, now);
+    decide(data, o.id, "approved", "", [], now);
+    assert.deepEqual(withdrawWaiting(data, "ba-l", "faulty storyboard", now).sort(), [a.id, "ba-l-c1-tiktok-1"].sort());
+    assert.deepEqual(reviewViews(data, now).map((v) => v.id), [o.id]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

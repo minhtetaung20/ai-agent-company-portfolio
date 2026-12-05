@@ -199,7 +199,7 @@ export function scriptPrompt(request: ScriptRequest, role: ScriptRole, earlier: 
   if (role === "shot_planner") {
     return [...head,
       `English narration:\n${section("scriptwriter")}`,
-      "Task: plan one shot per narration line, in order, so the edit can be made from it.",
+      `Task: plan one shot per narration line, in order, so the edit can be made from it. There are ${narrationLineCount(section("scriptwriter"))} narration lines: write exactly that many shots.`,
       "Write each shot on one line: Shot N | start-end seconds | type | on screen | image or video prompt.",
       "Type is one of: globe, map zoom, map arrows, portrait card, cinematic clip, paper-cutout animation.",
       "Shot 1 runs from 0 to at most 3 seconds: the globe opening with motion in the first second and the hook number on screen. Shots 2 and 3 are also short (3 to 4 seconds each) so the first 10 seconds change picture at least three times.",
@@ -253,7 +253,7 @@ function longPrompt(request: ScriptRequest, role: ScriptRole, earlier: ReadonlyM
   if (role === "shot_planner") {
     return [...top,
       `English narration:\n${section("scriptwriter")}`,
-      "Task: plan one shot per narration line, in order, for a 16:9 video.",
+      `Task: plan one shot per narration line, in order, for a 16:9 video. There are ${narrationLineCount(section("scriptwriter"))} narration lines, so write exactly that many shots, Shot 1 to Shot ${narrationLineCount(section("scriptwriter"))}, one for each line; do not merge lines.`,
       "Write each shot on one line: Shot N | start-end seconds | type | on screen | image or video prompt.",
       "Type is one of: globe, map zoom, map arrows, portrait card, cinematic clip, paper-cutout animation, chapter card.",
       "Shot 1 is the globe opening. Each chapter starts with a chapter card shot. Do not use the same shot type more than three times in a row; mix maps, portraits and cinematic shots so the picture keeps changing.",
@@ -295,9 +295,24 @@ export function parseClipPlan(text: string): ClipPlan[] {
     const fromLine = Number(m[2]);
     const toLine = Number(m[3]);
     if (toLine < fromLine) continue;
-    clips.push({ number: Number(m[1]), fromLine, toLine, hook: m[4]!.slice(0, 120), title: m[5]!.slice(0, 80), caption: m[6]!.slice(0, 300) });
+    // Claude sometimes labels the fields ("hook: ...", "title: ...", "caption: ...")
+    const bare = (v: string) => v.replace(/^\s*(hook|title|caption)\s*:\s*/i, "").trim();
+    clips.push({ number: Number(m[1]), fromLine, toLine, hook: bare(m[4]!).slice(0, 120), title: bare(m[5]!).slice(0, 80), caption: bare(m[6]!).slice(0, 300) });
   }
   return clips;
+}
+
+export function narrationLineCount(section: string): number {
+  const lines = section.split("\n");
+  const start = lines.findIndex((line) => /^Narration:/i.test(line.trim()));
+  if (start === -1) return 0;
+  let n = 0;
+  for (const line of lines.slice(start + 1)) {
+    const trimmed = line.trim();
+    if (/^(Description|Caption|Hashtags):/i.test(trimmed)) break;
+    if (/^\d+[.)]\s+\S/.test(trimmed)) n += 1;
+  }
+  return n;
 }
 
 export function narrationWordCount(section: string): number {
