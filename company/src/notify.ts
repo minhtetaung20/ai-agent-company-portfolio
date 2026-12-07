@@ -85,7 +85,7 @@ export function queueNotice(dataDir: string, kind: NoticeKind, key: string, text
   return true;
 }
 
-const PLATFORM_NAME: Record<string, string> = { tiktok: "TikTok", youtube: "YouTube Shorts", facebook: "Facebook", instagram: "Instagram" };
+const PLATFORM_NAME: Record<string, string> = { tiktok: "TikTok", youtube: "YouTube", youtube_shorts: "YouTube Shorts", youtube_my: "YouTube (မြန်မာ)", facebook: "Facebook", instagram: "Instagram" };
 
 function when(jst: string): string {
   return jst.replace("T", " ");

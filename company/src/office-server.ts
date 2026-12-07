@@ -94,9 +94,10 @@ import { renderTodayPage, todaySummary, type TodaySummary } from "./today.ts";
 import { readStoryboard, renderStoryboardPage, renderStudioList, studioPaths, type MapStatus } from "./video-studio.ts";
 import { placeFrom, weatherWatcher, type WeatherFetch } from "./weather.ts";
 import { notifyState, notifyWatcher, queueNotice, type NotifyFetch } from "./notify.ts";
-import { phoneReviewLoop } from "./phone-review.ts";
-import { credentialsFromEnv, publishLoop, publishSetupLines, publishStatus, readPublishSettings } from "./publish.ts";
-import { statusText, writeActivity } from "./activity.ts";
+import { makeBot, phoneReviewLoop, type Bot } from "./phone-review.ts";
+import { credentialsFromEnv, platformHttp, publishLoop, publishSetupLines, publishStatus, readPublishSettings } from "./publish.ts";
+import { clearBusy, setBusy, statusText, writeActivity } from "./activity.ts";
+import { makeAiAtlasPlan, takePlanRequest } from "./ai-atlas-planner.ts";
 import { allReadyIntake } from "./ai-atlas.ts";
 import { probeOnline, setOnline, type Probe } from "./net.ts";
 import { spawn } from "node:child_process";
@@ -418,7 +419,28 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
   }
   const publisher = publishLoop(filePath, creds, now);
   const phoneStatus = (): string => statusText(dirname(filePath), publishSetupLines(dirname(filePath), creds, now()), now());
-  const phoneReview = phoneReviewLoop(filePath, env.CAPY_NOTIFY_TOKEN, options.notifyFetch, now, { ...(liveKey(env) !== undefined ? { apiKey: liveKey(env)! } : {}), askChief, status: phoneStatus });
+  // AI Atlas Myanmar planner (D-082): reads the Page's past videos, proposes the next one, Approve on the phone.
+  const aiAtlasPlan = async (bot: Bot, note?: string): Promise<{ ok: boolean; reason: string }> => {
+    const key = liveKey(env);
+    if (key === undefined) return { ok: false, reason: "the Claude API key is not set" };
+    const settings = readPublishSettings(dirname(filePath));
+    setBusy("aiatlas-plan", "🧭 AI Atlas နောက် video ကို စီစဉ်နေတယ်", "Planning the next AI Atlas video");
+    try {
+      return await makeAiAtlasPlan(filePath, { apiKey: key, pageId: settings.facebook.aiAtlasPageId, pageToken: creds.facebookAiAtlas?.pageToken ?? "", http: platformHttp(), bot, ...(note ? { note } : {}), now: now() });
+    } finally {
+      clearBusy("aiatlas-plan");
+    }
+  };
+  const phoneReview = phoneReviewLoop(filePath, env.CAPY_NOTIFY_TOKEN, options.notifyFetch, now, { ...(liveKey(env) !== undefined ? { apiKey: liveKey(env)! } : {}), askChief, status: phoneStatus, aiAtlasPlan });
+  // ...or a request file dropped by Claude or the owner: data/ai-atlas-plan-request.json
+  const planTimer = setInterval(() => {
+    if (env.CAPY_NOTIFY_TOKEN === undefined || options.notifyFetch === undefined) return;
+    const request = takePlanRequest(dirname(filePath));
+    if (request === undefined) return;
+    const bot = makeBot(env.CAPY_NOTIFY_TOKEN, options.notifyFetch);
+    void aiAtlasPlan(bot, request.note).then((r) => { if (!r.ok) recordError(filePath, "ai atlas plan", new Error(r.reason), now()); }).catch((error: unknown) => recordError(filePath, "ai atlas plan", error, now()));
+  }, 60_000);
+  planTimer.unref();
   // Internet watch (D-081): every minute; when it comes back after a while, the waiting uploads start at once.
   const netCheck = async (): Promise<void> => {
     const back = setOnline(await probeOnline(options.probe), now());
@@ -531,6 +553,7 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
       clearInterval(netTimer);
       clearInterval(beatTimer);
       clearInterval(intakeTimer);
+      clearInterval(planTimer);
       server.close((error) => {
         if (error !== undefined) {
           reject(error);

@@ -402,7 +402,7 @@ export function publishSetupLines(dataDir: string, creds: PublishCredentials, no
 }
 
 // The office runs this every 5 minutes. Only Google's, Facebook's and TikTok's own addresses are reached.
-const ALLOWED = ["https://oauth2.googleapis.com/", "https://www.googleapis.com/", "https://youtubeanalytics.googleapis.com/", "https://graph-video.facebook.com/", "https://open.tiktokapis.com/"];
+const ALLOWED = ["https://oauth2.googleapis.com/", "https://www.googleapis.com/", "https://youtubeanalytics.googleapis.com/", "https://graph-video.facebook.com/", "https://graph.facebook.com/", "https://open.tiktokapis.com/"];
 
 export function platformHttp(): HttpFetch {
   const send = globalThis["fetch"] as typeof fetch;

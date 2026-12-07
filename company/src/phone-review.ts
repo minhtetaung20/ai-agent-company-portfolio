@@ -14,6 +14,7 @@
 // - Nothing is posted. Video files larger than Telegram's 50 MB bot limit are not sent (text card only).
 // Log: data/phone-review.jsonl (append-only).
 
+import { decidePlan } from "./ai-atlas-planner.ts";
 import { clearBusy, setBusy, statusText } from "./activity.ts";
 import { channelOf, isExternal, packageDirFor, sourceDirFor } from "./channels.ts";
 import { netState } from "./net.ts";
@@ -289,7 +290,10 @@ type Update = {
 
 // Money from the phone (D-076): reading receipt pictures needs the file download and, for the paid reading,
 // the live text key. Both are optional; without them only typed money lines work.
-export type MoneyTools = { getFile?: FileGet; apiKey?: string; transport?: AnthropicTransport; askChief?: AskChief; status?: () => string };
+export type MoneyTools = { getFile?: FileGet; apiKey?: string; transport?: AnthropicTransport; askChief?: AskChief; status?: () => string; aiAtlasPlan?: (bot: Bot, note?: string) => Promise<{ ok: boolean; reason: string }> };
+
+// "aiatlas" (optionally followed by a wish): the AI Atlas Myanmar planner proposes the next video (D-082).
+export const AIATLAS_WORDS = /^\s*\/?(?:aiatlas|ai\s*atlas(?:\s*plan)?)\b\s*(.*)$/is;
 
 // "status" (or /status, "အခြေအနေ") on the phone: what the company is doing now (D-081).
 // "review" / "reviews" / "/reviews" / "စစ်ရန်": the list of videos waiting for review, one button each (D-081).
@@ -358,6 +362,13 @@ export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[
         const view = card ? reviewViews(dataDir, now).find((v) => v.id === card.reviewId) : undefined;
         await answer(view ? shortName(view) : "မတွေ့ပါ");
         if (card !== undefined && view !== undefined) await bot("sendMessage", { chat_id: owner, text: `👆 ${shortName(view)} (${where(view)}) — ဒီ card ပါ။ အပေါ်က ကိုးကားချက်ကို နှိပ်ရင် video ဆီ ရောက်မယ်။`, reply_parameters: { message_id: card.messageId, allow_sending_without_reply: true } });
+        continue;
+      }
+      const aiPlanMatch = /^ap:([0-9a-f]{8}):(ok|no)$/.exec(String(q.data ?? ""));
+      if (aiPlanMatch !== null) {
+        const text = decidePlan(dataDir, aiPlanMatch[1]!, aiPlanMatch[2] as "ok" | "no", now);
+        await answer(aiPlanMatch[2] === "ok" ? "Approved" : "Rejected");
+        await bot("sendMessage", { chat_id: owner, text });
         continue;
       }
       const chiefMatch = /^c:([0-9a-f]{8}):(ok|no)$/.exec(String(q.data ?? ""));
@@ -484,7 +495,12 @@ export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[
       if (pending === undefined) {
         // Not a reject reason: a money line, a receipt picture, or an ordinary message (ignored).
         try {
-          if (typeof m.text === "string" && REVIEW_WORDS.test(m.text)) {
+          const aiatlas = typeof m.text === "string" ? AIATLAS_WORDS.exec(m.text) : null;
+          if (aiatlas !== null && money.aiAtlasPlan !== undefined) {
+            await bot("sendMessage", { chat_id: owner, text: "🧭 AI Atlas page ရဲ့ အရင် video တွေကို ကြည့်ပြီး နောက် video ကို စီစဉ်နေပါတယ် (၁–၃ မိနစ်)..." });
+            const r = await money.aiAtlasPlan(bot, aiatlas[1]?.trim() || undefined).catch((error: unknown) => ({ ok: false, reason: error instanceof Error ? error.message.slice(0, 120) : "error" }));
+            if (!r.ok) await bot("sendMessage", { chat_id: owner, text: `⚠️ AI Atlas plan မလုပ်နိုင်ပါ: ${r.reason}` });
+          } else if (typeof m.text === "string" && REVIEW_WORDS.test(m.text)) {
             await sendReviewList(eventLog, bot, now);
           } else if (typeof m.text === "string" && STATUS_WORDS.test(m.text)) {
             await bot("sendMessage", { chat_id: owner, text: money.status?.() ?? statusText(dataDir, [], now) });
@@ -531,11 +547,11 @@ export function savedOffset(dataDir: string): number {
 
 // Runs inside the office: long-polls Telegram for button presses (about one call every 25 seconds) and sends
 // cards for new reviews every minute. Stops with the office.
-export function phoneReviewLoop(eventLog: string, token: string | undefined, fetchImpl: NotifyFetch | undefined, now: () => Date, extra: { apiKey?: string; askChief?: AskChief; status?: () => string } = {}): { stop: () => void } {
+export function phoneReviewLoop(eventLog: string, token: string | undefined, fetchImpl: NotifyFetch | undefined, now: () => Date, extra: { apiKey?: string; askChief?: AskChief; status?: () => string; aiAtlasPlan?: MoneyTools["aiAtlasPlan"] } = {}): { stop: () => void } {
   const dataDir = dirname(eventLog);
   if (readNotifySettings(dataDir) === null || !validToken(token) || fetchImpl === undefined) return { stop: () => undefined };
   const bot = makeBot(token, fetchImpl);
-  const money: MoneyTools = { getFile: makeFileGet(token, fetchImpl), ...(extra.apiKey !== undefined ? { apiKey: extra.apiKey } : {}), ...(extra.askChief !== undefined ? { askChief: extra.askChief } : {}), ...(extra.status !== undefined ? { status: extra.status } : {}) };
+  const money: MoneyTools = { getFile: makeFileGet(token, fetchImpl), ...(extra.apiKey !== undefined ? { apiKey: extra.apiKey } : {}), ...(extra.askChief !== undefined ? { askChief: extra.askChief } : {}), ...(extra.status !== undefined ? { status: extra.status } : {}), ...(extra.aiAtlasPlan !== undefined ? { aiAtlasPlan: extra.aiAtlasPlan } : {}) };
   let running = true;
   const controller = new AbortController();
   let checking = false;
