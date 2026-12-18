@@ -51,7 +51,7 @@ test("settings and credentials: off unless set; a BOM from PowerShell is fine", 
   try {
     assert.deepEqual(readPublishSettings(data), { youtube: { enabled: false }, youtubeMy: { enabled: false }, facebook: { enabled: false, pageId: "", aiAtlasPageId: "" }, tiktok: { enabled: false } });
     writeFileSync(join(data, "publish-settings.json"), `﻿${JSON.stringify({ youtube: { enabled: true }, facebook: { enabled: true, pageId: "bad" } })}`);
-    assert.deepEqual(readPublishSettings(data), { youtube: { enabled: true }, youtubeMy: { enabled: false }, facebook: { enabled: false, pageId: "", aiAtlasPageId: "" }, tiktok: { enabled: false } }, "a bad page id keeps Facebook off");
+    assert.deepEqual(readPublishSettings(data), { youtube: { enabled: true, audited: false }, youtubeMy: { enabled: false, audited: false }, facebook: { enabled: false, pageId: "", aiAtlasPageId: "" }, tiktok: { enabled: false } }, "a bad page id keeps Facebook off");
     assert.deepEqual(Object.keys(CREDS).sort(), ["facebook", "youtube"]);
     assert.deepEqual(credentialsFromEnv({}), {});
   } finally {
@@ -59,70 +59,116 @@ test("settings and credentials: off unless set; a BOM from PowerShell is fine", 
   }
 });
 
-test("approved YouTube and Facebook videos are uploaded scheduled once; undo deletes them; nothing for waiting or TikTok", async () => {
+// D-091: approved after the change (2026-12-10 09:30Z); posting time 2026-12-11 21:30 JST = 12:30Z
+const APPROVE = new Date("2026-12-11T06:00:00Z");
+const AT = new Date("2026-12-11T12:30:00Z");
+const after = (minutes: number) => new Date(AT.getTime() + minutes * 60_000);
+
+function packageFor(content: string, v: { id: string; platform: string }): void {
+  const pkg = join(content, "packages", v.id);
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(join(pkg, "FINAL.mp4"), Buffer.alloc(3000, 3));
+  writeFileSync(join(pkg, "caption.txt"), v.platform === "facebook" ? "ဂိုဂူရီယို\nအကြောင်း\n" : "The fall\n");
+}
+
+test("D-091: approved videos go up public at the posting time, not before; YouTube only after the API audit", async () => {
   const { dir, data, log, content } = setup();
   try {
-    writeFileSync(join(data, "publish-settings.json"), JSON.stringify({ youtube: { enabled: true }, facebook: { enabled: true, pageId: "111222333" } }));
-    const yt = createPackage(data, { requestId: "ba-x", platform: "youtube", publishAt: "2026-12-06T23:00", caption: "The fall" }, NOW);
-    const fb = createPackage(data, { requestId: "ba-x", platform: "facebook", publishAt: "2026-12-09T21:30", caption: "ဂိုဂူရီယို\nအကြောင်း" }, NOW);
-    createPackage(data, { requestId: "ba-x", platform: "tiktok", publishAt: "2026-12-07T09:00", caption: "clip" }, NOW);
+    writeFileSync(join(data, "publish-settings.json"), JSON.stringify({ youtube: { enabled: true, audited: true }, facebook: { enabled: true, pageId: "111222333" } }));
+    const yt = createPackage(data, { requestId: "ba-x", platform: "youtube", publishAt: "2026-12-11T21:30", caption: "The fall" }, APPROVE);
+    const fb = createPackage(data, { requestId: "ba-x", platform: "facebook", publishAt: "2026-12-11T21:30", caption: "ဂိုဂူရီယို\nအကြောင်း" }, APPROVE);
+    createPackage(data, { requestId: "ba-x", platform: "tiktok", publishAt: "2026-12-12T09:00", caption: "clip" }, APPROVE);
     const h = fakeHttp();
-    assert.deepEqual(await publishStep(log, CREDS, h.http, NOW), [], "nothing before approval");
-    for (const v of [yt, fb]) decide(data, v.id, "approved", "", [], NOW);
-    decide(data, `ba-x-tiktok-3`, "approved", "", [], NOW);
-    // packages are built on approval in the office; here by hand
+    assert.deepEqual(await publishStep(log, CREDS, h.http, after(1)), [], "nothing before approval");
     for (const v of [yt, fb]) {
-      const pkg = join(content, "packages", v.id);
-      mkdirSync(pkg, { recursive: true });
-      writeFileSync(join(pkg, "FINAL.mp4"), Buffer.alloc(3000, 3));
-      writeFileSync(join(pkg, "caption.txt"), v.platform === "facebook" ? "ဂိုဂူရီယို\nအကြောင်း\n" : "The fall\n");
+      decide(data, v.id, "approved", "", [], APPROVE);
+      packageFor(content, v);
     }
+    decide(data, "ba-x-tiktok-3", "approved", "", [], APPROVE);
     writeFileSync(join(content, "packages", yt.id, "title.txt"), "The Fall of Goguryeo\n");
     writeFileSync(join(content, "packages", yt.id, "description.txt"), "How it fell.\n0:00 Intro\n#history #korea\n");
     writeFileSync(join(content, "packages", yt.id, "thumbnail.jpg"), Buffer.from([0xff, 0xd8, 0xff]));
     writeFileSync(join(content, "packages", yt.id, "captions.srt"), "1\n00:00:00,000 --> 00:00:02,000\nHello\n");
-    const done = await publishStep(log, CREDS, h.http, NOW);
+    assert.deepEqual(await publishStep(log, CREDS, h.http, after(-30)), [], "approved early: waits for the time");
+    assert.equal(h.calls.length, 0);
+    const done = await publishStep(log, CREDS, h.http, after(1));
     assert.deepEqual(done, [`${yt.id}: uploaded to YouTube`, `${fb.id}: uploaded to Facebook`]);
     const start = h.calls.find((c) => c.url.includes("uploadType=resumable"))!;
-    const meta = JSON.parse(String(start.body)) as { snippet: { title: string; tags: string[] }; status: { privacyStatus: string; publishAt: string; containsSyntheticMedia: boolean } };
-    assert.deepEqual([meta.snippet.title, meta.status.privacyStatus, meta.status.publishAt, meta.status.containsSyntheticMedia], ["The Fall of Goguryeo", "private", "2026-12-06T14:00:00.000Z", true]);
+    const meta = JSON.parse(String(start.body)) as { snippet: { title: string; tags: string[] }; status: { privacyStatus: string; publishAt?: string; containsSyntheticMedia: boolean } };
+    assert.deepEqual([meta.snippet.title, meta.status.privacyStatus, meta.status.publishAt, meta.status.containsSyntheticMedia], ["The Fall of Goguryeo", "public", undefined, true]);
     assert.deepEqual(meta.snippet.tags, ["history", "korea"]);
     assert.equal(start.headers.authorization, "Bearer ya29.test");
-    const fbCall = h.calls.find((c) => c.url.endsWith("/111222333/videos"))!;
-    const form = fbCall.body as FormData;
-    assert.deepEqual([form.get("published"), form.get("scheduled_publish_time"), form.get("title")], ["false", String(Date.parse("2026-12-09T12:30:00Z") / 1000), "ဂိုဂူရီယို"]);
+    const form = h.calls.find((c) => c.url.endsWith("/111222333/videos"))!.body as FormData;
+    assert.deepEqual([form.get("published"), form.get("scheduled_publish_time"), form.get("title")], ["true", null, "ဂိုဂူရီယို"]);
     assert.equal(form.get("share_to_story"), null, "never to Story");
     assert.ok(publishRows(data).some((r) => r.type === "note" && /thumbnail not set/.test((r as { text: string }).text)), "a thumbnail refusal is only a note");
-    assert.match(readFileSync(join(data, "notify.jsonl"), "utf8"), /📤 .*YouTube မှာ 2026-12-06 23:00/);
-    assert.deepEqual(await publishStep(log, CREDS, h.http, NOW), [], "once");
-    // undo on the phone: the scheduled uploads are deleted
-    undoDecision(data, yt.id, NOW);
-    undoDecision(data, fb.id, NOW);
-    assert.deepEqual(await publishStep(log, CREDS, h.http, NOW), [`${yt.id}: deleted from YouTube`, `${fb.id}: deleted from Facebook`]);
-    assert.ok(h.calls.some((c) => c.method === "DELETE" && c.url === "https://www.googleapis.com/youtube/v3/videos?id=yt123"));
+    const notes = readFileSync(join(data, "notify.jsonl"), "utf8");
+    assert.match(notes, /✅ .*YouTube မှာ Public တင်ပြီးပါပြီ/);
+    assert.match(notes, /✅ .*Facebook မှာ Public တင်ပြီးပါပြီ.*\\nCaption ပါမပါ/);
+    assert.deepEqual(await publishStep(log, CREDS, h.http, after(2)), [], "once");
+    // undo before the time takes the approval back, so nothing goes up
+    const early = createPackage(data, { requestId: "ba-x", platform: "facebook", publishAt: "2026-12-12T21:30", caption: "x" }, APPROVE);
+    decide(data, early.id, "approved", "", [], APPROVE);
+    packageFor(content, early);
+    undoDecision(data, early.id, APPROVE);
+    const calls = h.calls.length;
+    assert.deepEqual(await publishStep(log, CREDS, h.http, new Date("2026-12-12T12:31:00Z")), []);
+    assert.equal(h.calls.length, calls);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("too close to the posting time: not uploaded, the owner is told; failures stop after 3 tries without leaking tokens", async () => {
+test("D-091: before the YouTube audit (or with uploads off) the owner gets the words at the posting time; old approvals and >6 h late are never posted", async () => {
+  const { dir, data, log, content } = setup();
+  try {
+    writeFileSync(join(data, "publish-settings.json"), JSON.stringify({ youtube: { enabled: true }, facebook: { enabled: false, pageId: "111222333" } }));
+    const yt = createPackage(data, { requestId: "ba-x", platform: "youtube", publishAt: "2026-12-11T21:30", caption: "The fall" }, APPROVE);
+    const fb = createPackage(data, { requestId: "ba-x", platform: "facebook", publishAt: "2026-12-11T21:30", caption: "ဂိုဂူရီယို" }, APPROVE);
+    for (const v of [yt, fb]) {
+      decide(data, v.id, "approved", "", [], APPROVE);
+      packageFor(content, v);
+    }
+    writeFileSync(join(content, "packages", yt.id, "title.txt"), "The Fall of Goguryeo\n");
+    writeFileSync(join(content, "packages", yt.id, "description.txt"), "How it fell.\n");
+    const h = fakeHttp();
+    assert.deepEqual(await publishStep(log, CREDS, h.http, after(-5)), []);
+    assert.deepEqual(await publishStep(log, CREDS, h.http, after(0)), [`${yt.id}: YouTube reminder`, `${fb.id}: Facebook reminder`]);
+    assert.deepEqual(await publishStep(log, CREDS, h.http, after(10)), [], "once");
+    assert.equal(h.calls.length, 0, "no API upload before the audit");
+    const notes = readFileSync(join(data, "notify.jsonl"), "utf8");
+    assert.match(notes, /⏰ YouTube တင်ချိန် ရောက်ပါပြီ .*Title \(copy\):\\nThe Fall of Goguryeo.*Description \(copy\):\\nHow it fell\./);
+    assert.match(notes, /⏰ Facebook တင်ချိန် ရောက်ပါပြီ .*Story ကို မမျှပါနဲ့.*Caption \(copy\):\\nဂိုဂူရီယို/);
+
+    // an approval from before D-091 is never posted, even when everything is on
+    writeFileSync(join(data, "publish-settings.json"), JSON.stringify({ youtube: { enabled: true, audited: true }, facebook: { enabled: true, pageId: "111222333" } }));
+    writeFileSync(join(content, "drafts", "ba-old.my.mp4"), Buffer.alloc(10));
+    writeFileSync(join(content, "drafts", "ba-late.my.mp4"), Buffer.alloc(10));
+    const old = createPackage(data, { requestId: "ba-old", platform: "facebook", publishAt: "2026-12-11T21:30", caption: "old" }, NOW);
+    decide(data, old.id, "approved", "", [], NOW);
+    packageFor(content, old);
+    // more than 6 hours late: told, not posted
+    const late = createPackage(data, { requestId: "ba-late", platform: "facebook", publishAt: "2026-12-11T15:30", caption: "late" }, APPROVE);
+    decide(data, late.id, "approved", "", [], APPROVE);
+    packageFor(content, late);
+    assert.deepEqual(await publishStep(log, CREDS, h.http, after(20)), []);
+    assert.equal(h.calls.length, 0);
+    assert.match(readFileSync(join(data, "notify.jsonl"), "utf8"), /ba-late.*၆ နာရီထက် ပိုသွားလို့ အလိုလို မတင်တော့ပါ/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("failures stop after 3 tries without leaking tokens", async () => {
   const { dir, data, log, content } = setup();
   try {
     writeFileSync(join(data, "publish-settings.json"), JSON.stringify({ youtube: { enabled: false }, facebook: { enabled: true, pageId: "111222333" } }));
-    const soon = createPackage(data, { requestId: "ba-x", platform: "facebook", publishAt: "2026-12-05T15:10", caption: "x" }, NOW);
-    decide(data, soon.id, "approved", "", [], NOW);
-    mkdirSync(join(content, "packages", soon.id), { recursive: true });
-    writeFileSync(join(content, "packages", soon.id, "FINAL.mp4"), Buffer.alloc(10));
     const h = fakeHttp(() => true);
-    assert.deepEqual(await publishStep(log, CREDS, h.http, NOW), []);
-    assert.equal(h.calls.length, 0);
-    assert.match(readFileSync(join(data, "notify.jsonl"), "utf8"), /နီးလွန်း/);
-
-    const later = createPackage(data, { requestId: "ba-x", platform: "facebook", publishAt: "2026-12-09T21:30", caption: "y" }, NOW);
-    decide(data, later.id, "approved", "", [], NOW);
-    mkdirSync(join(content, "packages", later.id), { recursive: true });
-    writeFileSync(join(content, "packages", later.id, "FINAL.mp4"), Buffer.alloc(10));
-    for (let i = 0; i < 5; i += 1) await publishStep(log, CREDS, h.http, NOW);
+    const v = createPackage(data, { requestId: "ba-x", platform: "facebook", publishAt: "2026-12-11T21:30", caption: "y" }, APPROVE);
+    decide(data, v.id, "approved", "", [], APPROVE);
+    mkdirSync(join(content, "packages", v.id), { recursive: true });
+    writeFileSync(join(content, "packages", v.id, "FINAL.mp4"), Buffer.alloc(10));
+    for (let i = 0; i < 5; i += 1) await publishStep(log, CREDS, h.http, after(i));
     assert.equal(h.calls.length, 3, "three tries, then the owner uploads by hand");
     const all = readFileSync(join(data, "publish.jsonl"), "utf8") + readFileSync(join(data, "notify.jsonl"), "utf8");
     assert.doesNotMatch(all, /EAAsecret123|EAApagetoken/);

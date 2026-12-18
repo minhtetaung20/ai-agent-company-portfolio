@@ -163,7 +163,7 @@ test("messages are plain text and short", () => {
   try {
     queueNotice(data, "test", "long", `a\u0000b${"z".repeat(5000)}`);
     const row = JSON.parse(readFileSync(join(data, "notify.jsonl"), "utf8").trim()) as { text: string };
-    assert.equal(row.text.length, 1000);
+    assert.equal(row.text.length, 3800);
     assert.ok(!row.text.includes("\u0000"));
     assert.equal(existsSync(join(data, "errors.jsonl")), false);
   } finally {

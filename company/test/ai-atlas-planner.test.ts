@@ -22,6 +22,19 @@ function setup(): { dir: string; data: string; log: string } {
   return { dir, data, log };
 }
 
+// a plan the checker passes: 12 lines of 80 characters = 960 characters, about 83 s with Yan
+const GOOD = { ...PLAN, script: Array.from({ length: 12 }, (_, i) => ({ line: `${i + 1}`.padEnd(80, "က"), screen: `s${i + 1}` })) };
+function claude(answer: (body: string, n: number) => unknown): { transport: never; bodies: string[] } {
+  const bodies: string[] = [];
+  const transport = async (req: { body: string }) => {
+    bodies.push(req.body);
+    const text = JSON.stringify(answer(req.body, bodies.length));
+    return { status: 200, body: JSON.stringify({ model: ANTHROPIC_MODEL, stop_reason: "end_turn", content: [{ type: "text", text }], usage: { input_tokens: 2000, output_tokens: 500 } }) };
+  };
+  return { transport: transport as never, bodies };
+}
+const isCheck = (body: string) => body.includes("You check a Burmese narration script");
+
 test("the planner reads the Page's videos, asks Claude once, saves the plan and sends it with Approve/Reject", async () => {
   const { dir, data, log } = setup();
   try {
@@ -36,12 +49,10 @@ test("the planner reads the Page's videos, asks Claude once, saves the plan and 
     };
     const sent: Record<string, unknown>[] = [];
     const bot: Bot = async (_m, payload) => { sent.push(payload as Record<string, unknown>); return { ok: true, status: 200, result: { message_id: 9 } }; };
-    let prompt = "";
-    const transport = async (req: { body: string }) => {
-      prompt = req.body;
-      return { status: 200, body: JSON.stringify({ model: ANTHROPIC_MODEL, stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify(PLAN) }], usage: { input_tokens: 2000, output_tokens: 1500 } }) };
-    };
-    const r = await makeAiAtlasPlan(log, { apiKey: "sk-test", pageId: "444555666", pageToken: "EAApagetoken", http, bot, transport: transport as never, note: "AI tools for students", now: NOW });
+    const c = claude((body) => (isCheck(body) ? { problems: [] } : GOOD));
+    const r = await makeAiAtlasPlan(log, { apiKey: "sk-test", pageId: "444555666", pageToken: "EAApagetoken", http, bot, transport: c.transport, note: "AI tools for students", now: NOW });
+    const prompt = c.bodies[0]!;
+    assert.equal(c.bodies.length, 2, "one plan, one check");
     assert.equal(r.ok, true, r.reason);
     assert.match(prompt, /4375/);
     assert.match(prompt, /AI tools for students/);
@@ -62,16 +73,97 @@ test("the planner reads the Page's videos, asks Claude once, saves the plan and 
   }
 });
 
+test("D-093: a script that is too long or repeats itself is rewritten before the owner sees it; a remake skips the plan card", async () => {
+  const { dir, data, log } = setup();
+  try {
+    const http: HttpFetch = async () => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => ({ data: [] }), text: async () => "" });
+    const sent: Record<string, unknown>[] = [];
+    const bot: Bot = async (_m, payload) => { sent.push(payload as Record<string, unknown>); return { ok: true, status: 200, result: { message_id: 9 } }; };
+    const LONG = { ...PLAN, script: Array.from({ length: 16 }, (_, i) => ({ line: `${i + 1}`.padEnd(100, "ခ"), screen: "x" })) };
+    // try 1: 1,600 characters; try 2: right length but lines 1 and 4 repeat; try 3: fine
+    const c = claude((body, n) => (isCheck(body) ? { problems: n === 4 ? ["Line 1 lists the tasks that lines 4-10 explain again."] : [] } : n === 1 ? LONG : GOOD));
+    const r = await makeAiAtlasPlan(log, { apiKey: "sk-test", pageId: "", pageToken: "", http, bot, transport: c.transport, now: NOW, auto: true });
+    assert.equal(r.reason, "remake started");
+    assert.equal(c.bodies.length, 6, "plan, check, plan, check, plan, check");
+    assert.match(c.bodies[2]!, /must be 863-1035 characters/);
+    assert.match(c.bodies[4]!, /lines 4-10 explain again/);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0]!.reply_markup, undefined, "no plan card to approve");
+    assert.match(String(sent[0]!.text), /script ပြင်ပြီး စစ်ပြီးပါပြီ .*Video ထုတ်ပါမယ်/);
+    assert.ok(planRows(data).some((x) => x.type === "decision" && x.decision === "approved"), "the studio makes it at once");
+    // the owner's past rejections go to the planner and the checker
+    writeFileSync(join(data, "reviews.jsonl"), "");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("D-093: a remake never comes back as a script; a normal plan that still fails shows the problems first", async () => {
+  const { dir, data, log } = setup();
+  try {
+    const http: HttpFetch = async () => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => ({ data: [] }), text: async () => "" });
+    const sent: Record<string, unknown>[] = [];
+    const bot: Bot = async (_m, payload) => { sent.push(payload as Record<string, unknown>); return { ok: true, status: 200, result: { message_id: 9 } }; };
+    // remake, the checker never satisfied but the length is right: the video is made, no card
+    const picky = claude((body) => (isCheck(body) ? { problems: ["Lines 14 and 15 both ask the viewer to pick one."] } : GOOD));
+    const r = await makeAiAtlasPlan(log, { apiKey: "sk-test", pageId: "", pageToken: "", http, bot, transport: picky.transport, now: NOW, auto: true });
+    assert.equal(r.reason, "remake started");
+    assert.equal(sent.at(-1)!.reply_markup, undefined);
+    assert.ok(!String(sent.at(-1)!.text).includes("Script"), "no script on the phone");
+    // remake that cannot be brought to length: stopped, told in one line, no script, nothing voiced
+    const LONG = { ...PLAN, script: Array.from({ length: 16 }, (_, i) => ({ line: `${i + 1}`.padEnd(100, "ခ"), screen: "x" })) };
+    const long = claude((body) => (isCheck(body) ? { problems: [] } : LONG));
+    const stop = await makeAiAtlasPlan(log, { apiKey: "sk-test", pageId: "", pageToken: "", http, bot, transport: long.transport, now: NOW, auto: true });
+    assert.equal(stop.ok, false);
+    assert.match(String(sent.at(-1)!.text), /^🛑 .*video မထုတ်သေးပါ/);
+    assert.equal(sent.at(-1)!.reply_markup, undefined);
+    // an ordinary plan (not a remake) that still fails: a card with the problems at the top
+    const card = await makeAiAtlasPlan(log, { apiKey: "sk-test", pageId: "", pageToken: "", http, bot, transport: picky.transport, now: NOW });
+    assert.equal(card.reason, "sent");
+    assert.match(String(sent.at(-1)!.text), /^⚠️[\s\S]*Lines 14 and 15/);
+    assert.ok(sent.at(-1)!.reply_markup !== undefined);
+    assert.equal(planRows(data).filter((x) => x.type === "decision" && x.decision === "approved").length, 1, "only the remake was started");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("plan parsing and the request file", () => {
   const { dir, data } = setup();
   try {
     assert.equal(parsePlan("no json"), undefined);
     assert.equal(parsePlan(JSON.stringify({ ...PLAN, script: [] })), undefined);
-    assert.equal(parsePlan(`Here: ${JSON.stringify({ ...PLAN, lengthSeconds: 500 })}`)!.lengthSeconds, 180);
+    // D-091: the length comes from the script itself (Yan speaks about 11.5 characters a second), not the model's guess
+    assert.equal(parsePlan(`Here: ${JSON.stringify({ ...PLAN, lengthSeconds: 500, script: [{ line: "က".repeat(280), screen: "a" }, { line: "ခ".repeat(295), screen: "b" }, ...PLAN.script.slice(0, 4)] })}`)!.lengthSeconds, Math.round((575 + 4 * "စာကြောင်း 1".length) / 11.5));
     assert.equal(takePlanRequest(data), undefined);
     writeFileSync(join(data, "ai-atlas-plan-request.json"), JSON.stringify({ note: "tonight 22:00" }));
     assert.deepEqual(takePlanRequest(data), { note: "tonight 22:00" });
     assert.equal(takePlanRequest(data), undefined, "taken once");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("plain words reach the planner; after Reject the owner's next message revises the plan", async () => {
+  const { dir, data, log } = setup();
+  try {
+    const { asksForAiAtlasPlan } = await import("../src/ai-atlas-planner.ts");
+    assert.equal(asksForAiAtlasPlan("AI Atlas အတွက် ဒီည တင်ဖို့ နောက် video လုပ်ပေး"), true);
+    assert.equal(asksForAiAtlasPlan("aiatlas"), true);
+    assert.equal(asksForAiAtlasPlan("ဒီနေ့ ဘာလုပ်ရမလဲ"), false);
+    mkdirSync(join(dir, "content", "ai-atlas", "plans"), { recursive: true });
+    writeFileSync(join(dir, "content", "ai-atlas", "plans", "p.json"), JSON.stringify(PLAN));
+    writeFileSync(join(data, "ai-atlas-plans.jsonl"), JSON.stringify({ type: "plan", key: "abcd1234", file: "content/ai-atlas/plans/p.md", topic: PLAN.topic, micros: 1, time: NOW.toISOString(), messageId: 9 }) + "\n");
+    const notes: (string | undefined)[] = [];
+    const aiAtlasPlan = async (_b: Bot, note?: string) => { notes.push(note); return { ok: true, reason: "sent" }; };
+    const tg: Bot = async () => ({ ok: true, status: 200, result: { message_id: 50 } });
+    const msg = (id: number, text: string, reply?: number) => ({ update_id: id, message: { from: { id: 5550001 }, chat: { id: 5550001, type: "private" }, text, ...(reply ? { reply_to_message: { message_id: reply } } : {}) } });
+    await handleUpdates(log, tg, [msg(1, "AI Atlas မှာ နောက် video တင်ချင်တယ်၊ ကျောင်းသားတွေအတွက်")], NOW, { aiAtlasPlan });
+    assert.match(String(notes[0]), /ကျောင်းသား/);
+    await handleUpdates(log, tg, [{ update_id: 2, callback_query: { id: "q", from: { id: 5550001 }, data: "ap:abcd1234:no", message: { message_id: 9, chat: { id: 5550001 } } } }], NOW);
+    await handleUpdates(log, tg, [msg(3, "ပိုတိုအောင် ၇၀ စက္ကန့် လုပ်ပါ")], NOW, { aiAtlasPlan });
+    assert.match(String(notes[1]), /Owner's changes: ပိုတိုအောင်/);
+    assert.match(String(notes[1]), /What an AI agent can do/, "the previous plan goes with it");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

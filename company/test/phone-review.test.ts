@@ -123,15 +123,34 @@ test("Reject asks the part, then the reason as a reply, and becomes a lesson", a
     const key = keyOf(data);
     await handleUpdates(log, tg.bot, [press(1, `r:${key}`)], NOON);
     await handleUpdates(log, tg.bot, [press(2, `ra:${key}:voice`)], NOON);
-    const prompt = readFileSync(join(data, "phone-review.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { type: string; promptId?: number }).find((r) => r.type === "pending")!;
-    const unrelated = { update_id: 3, message: { from: { id: Number(OWNER) }, chat: { id: Number(OWNER), type: "private" }, text: "hello" } };
-    assert.equal(await handleUpdates(log, tg.bot, [unrelated], NOON), 0, "an ordinary message is not a reason");
+    const prompt = readFileSync(join(data, "phone-review.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { type: string; promptId?: number }).filter((r) => r.type === "pending").at(-1)!;
+    const unrelated = { update_id: 3, message: { from: { id: Number(OWNER) }, chat: { id: Number(OWNER), type: "private" }, text: "status" } };
+    assert.equal(await handleUpdates(log, tg.bot, [unrelated], NOON), 0, "a status question is not a reason");
     const reply = { update_id: 4, message: { from: { id: Number(OWNER) }, chat: { id: Number(OWNER), type: "private" }, text: "The voice sounds robotic", reply_to_message: { message_id: prompt.promptId } } };
     assert.equal(await handleUpdates(log, tg.bot, [reply], NOON), 1);
     const view = reviewViews(data, NOON)[0]!;
     assert.equal(view.status, "rejected");
     assert.deepEqual(view.decision?.areas, ["voice"]);
     assert.match(readFileSync(join(data, "lessons.jsonl"), "utf8"), /robotic/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("after Reject a plain typed message (no Reply, no button) is the reason", async () => {
+  const { dir, data, log } = setup();
+  try {
+    const tg = fakeBot();
+    await sendCards(log, tg.bot, NOON);
+    const key = keyOf(data);
+    await handleUpdates(log, tg.bot, [press(1, `r:${key}`)], NOON);
+    const typed = { update_id: 2, message: { from: { id: Number(OWNER) }, chat: { id: Number(OWNER), type: "private" }, text: "A line is said twice" } };
+    assert.equal(await handleUpdates(log, tg.bot, [typed], NOON), 1);
+    const view = reviewViews(data, NOON)[0]!;
+    assert.equal(view.status, "rejected");
+    assert.match(readFileSync(join(data, "lessons.jsonl"), "utf8"), /said twice/);
+    const later = { update_id: 3, message: { from: { id: Number(OWNER) }, chat: { id: Number(OWNER), type: "private" }, text: "hello again" } };
+    assert.equal(await handleUpdates(log, tg.bot, [later], NOON), 0, "only the first message after Reject is the reason");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

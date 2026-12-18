@@ -7,7 +7,8 @@
 #   1. reads the downloaded JSON file (client id and secret) and keeps them in Windows Credential Manager,
 #   2. opens Google's sign-in page in the browser: sign in, choose the Battle Atlas channel, press Allow,
 #   3. keeps the refresh token Google gives back in Windows Credential Manager ("capy-company/youtube-refresh"),
-#   4. turns YouTube auto-upload on in company\data\publish-settings.json.
+#   4. leaves YouTube auto-upload as the owner set it (off the first time; D-099), so the company can read the
+#      channel's numbers without uploading anything.
 # Nothing secret is shown, written to a file in the repository or sent anywhere but Google.
 # Your password is typed only on Google's own page. To take the access back later: myaccount.google.com ->
 # Security -> Third-party access, or run this again.
@@ -102,25 +103,28 @@ try { $tokens = Invoke-RestMethod -Method Post -Uri "https://oauth2.googleapis.c
 if ([string]::IsNullOrWhiteSpace($tokens.refresh_token)) { Stop-Setup "Google gave no lasting sign-in. Remove the app's access at myaccount.google.com and run this again." }
 
 # Which channel was chosen (shown so you can check it is Battle Atlas).
-$channel = "(unknown)"
+$channelTitle = "(unknown)"  # its own name: PowerShell names ignore case, and the -Channel parameter only takes en or my
 try {
   $me = Invoke-RestMethod -Uri "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true" -Headers @{ Authorization = "Bearer " + $tokens.access_token }
-  if ($me.items.Count -gt 0) { $channel = $me.items[0].snippet.title }
+  if ($me.items.Count -gt 0) { $channelTitle = $me.items[0].snippet.title }
 } catch { }
 
 Set-CapySecret "youtube-client" ((@{ clientId = $client.client_id; clientSecret = $client.client_secret }) | ConvertTo-Json -Compress)
+# D-099: signing in never turns uploads on. YouTube is posted by hand until the API audit passes (D-091); a
+# channel set up for the first time starts with auto-upload off, and one set up before keeps the owner's choice.
+$part = if ($isMy) { "youtubeMy" } else { "youtube" }
+$current = $null
+try { $current = (Get-Content -Raw -Encoding UTF8 (Join-Path $repo "company\data\publish-settings.json") | ConvertFrom-Json).$part } catch { }
 if ($isMy) {
   Set-CapySecret "youtube-refresh-my" $tokens.refresh_token
-  $tokens = $null
-  Update-PublishSettings $repo "youtubeMy" @{ enabled = $true }
 } else {
   Set-CapySecret "youtube-refresh" $tokens.refresh_token
-  $tokens = $null
-  Update-PublishSettings $repo "youtube" @{ enabled = $true }
 }
+$tokens = $null
+if ($null -eq $current -or $null -eq $current.enabled) { Update-PublishSettings $repo $part @{ enabled = $false } }
 Write-Host ""
-Write-Host ("Saved. Channel: " + $channel)
-if ($isMy) { Write-Host "Myanmar YouTube auto-upload is on (the Burmese long video goes there too)." } else { Write-Host "YouTube auto-upload is on." }
+Write-Host ("Saved. Channel: " + $channelTitle)
+Write-Host "The company can now read this channel's numbers. Auto-upload stays as you set it (off unless you turned it on)."
 Write-Host "Open the app again (desktop icon) so the office uses it."
 Write-Host "You can now delete the downloaded client JSON file."
 Read-Host "Press Enter to close" | Out-Null

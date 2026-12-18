@@ -14,10 +14,18 @@
 // - Nothing is posted. Video files larger than Telegram's 50 MB bot limit are not sent (text card only).
 // Log: data/phone-review.jsonl (append-only).
 
-import { decidePlan } from "./ai-atlas-planner.ts";
+import { analysisEnabled } from "./analysis-desk.ts";
+import { asksForAiAtlasPlan, decidePlan, planToRevise, revisionNote } from "./ai-atlas-planner.ts";
+import { agreedNote, answerAsk, openCorrection, type UnderstandKind } from "./aia-understand.ts";
+import { holdByKey } from "./post-schedule.ts";
 import { clearBusy, setBusy, statusText } from "./activity.ts";
 import { channelOf, isExternal, packageDirFor, sourceDirFor } from "./channels.ts";
 import { netState } from "./net.ts";
+import { logTalk } from "./conversation.ts";
+import { approvedPlanWarning, markRemake, remakeNote, remakesDue, remakeTarget, retryJob, testJob } from "./aia-studio.ts";
+import { videoFields } from "./mp4.ts";
+import { changePlan, type PlanChange } from "./content-plan.ts";
+import type { ChiefOp } from "./chief.ts";
 import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -34,7 +42,9 @@ import { applyChiefChoice, handleChiefText, type AskChief } from "./phone-chief.
 import { qcFor, qcLine, qcPending, readQcSettings, runQc } from "./qc.ts";
 
 type Card = { type: "card"; key: string; reviewId: string; messageId: number; withVideo: boolean; time: string };
-type Pending = { type: "pending"; key: string; area: string; promptId: number; time: string };
+type Pending = { type: "pending"; key: string; area: string; promptId: number; time: string; open?: boolean };
+// After Reject the owner can just type what to change (no reply, no button needed) for this long.
+const OPEN_REJECT_MS = 3 * 3600_000;
 type Done = { type: "done"; key: string; decision: "approved" | "rejected" | "undone"; time: string };
 type Offset = { type: "offset"; next: number; time: string };
 type PlanCard = { type: "plancard"; key: string; sub: string; renewal: string; messageId: number; time: string };
@@ -75,7 +85,8 @@ function write(dataDir: string, row: Row): void {
 export type Bot = (method: string, payload: Record<string, unknown> | FormData, signal?: AbortSignal) => Promise<{ ok: boolean; status: number; result: unknown }>;
 
 // One Telegram Bot API call. The token only ever goes into the request address.
-export function makeBot(token: string, fetchImpl: NotifyFetch): Bot {
+// onSent (D-083): told the text of every message the bot sends, so the Chief sees the same chat as the owner.
+export function makeBot(token: string, fetchImpl: NotifyFetch, onSent?: (text: string) => void): Bot {
   return async (method, payload, signal) => {
     if (!/^[A-Za-z]{3,40}$/.test(method)) throw new Error("bad method");
     const form = payload instanceof FormData;
@@ -96,6 +107,10 @@ export function makeBot(token: string, fetchImpl: NotifyFetch): Bot {
       result = body?.result ?? null;
     } catch {
       result = null;
+    }
+    if (response.ok && onSent !== undefined && /^send(Message|Video|Document|Photo)$/.test(method)) {
+      const text = payload instanceof FormData ? payload.get("caption") : (payload.text ?? payload.caption);
+      if (typeof text === "string") onSent(method === "sendMessage" ? text : `[${method.slice(4).toLowerCase()}] ${text}`);
     }
     return { ok: response.ok, status: response.status, result };
   };
@@ -179,7 +194,9 @@ export async function sendCards(eventLog: string, bot: Bot, now = new Date(), ha
       form.set("caption", cardText(view, dataDir));
       form.set("supports_streaming", "true");
       form.set("reply_markup", JSON.stringify(buttons(key)));
-      form.set("video", new Blob([readFileSync(file)], { type: "video/mp4" }), `${view.id}.mp4`);
+      const bytes = readFileSync(file);
+      videoFields(form, bytes); // width, height and length, so the phone never shows it squashed (D-089)
+      form.set("video", new Blob([bytes], { type: "video/mp4" }), `${view.id}.mp4`);
       reply = await bot("sendVideo", form, AbortSignal.timeout(5 * 60_000));
     } else {
       reply = await bot("sendMessage", { chat_id: settings.chatId, text: `${cardText(view, dataDir)}\n\n(Video ကို laptop ရဲ့ Review page မှာ ကြည့်ပါ)`, reply_markup: buttons(key) });
@@ -290,7 +307,7 @@ type Update = {
 
 // Money from the phone (D-076): reading receipt pictures needs the file download and, for the paid reading,
 // the live text key. Both are optional; without them only typed money lines work.
-export type MoneyTools = { getFile?: FileGet; apiKey?: string; transport?: AnthropicTransport; askChief?: AskChief; status?: () => string; aiAtlasPlan?: (bot: Bot, note?: string) => Promise<{ ok: boolean; reason: string }> };
+export type MoneyTools = { getFile?: FileGet; apiKey?: string; transport?: AnthropicTransport; askChief?: AskChief; status?: () => string; aiAtlasPlan?: (bot: Bot, note?: string, auto?: boolean) => Promise<{ ok: boolean; reason: string }>; analysis?: (bot: Bot, channel: "ai-atlas" | "battle-atlas", note?: string) => Promise<{ ok: boolean; reason: string }>; understand?: (bot: Bot, input: { kind: UnderstandKind; target: string; words: string }) => Promise<void> };
 
 // "aiatlas" (optionally followed by a wish): the AI Atlas Myanmar planner proposes the next video (D-082).
 export const AIATLAS_WORDS = /^\s*\/?(?:aiatlas|ai\s*atlas(?:\s*plan)?)\b\s*(.*)$/is;
@@ -364,9 +381,46 @@ export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[
         if (card !== undefined && view !== undefined) await bot("sendMessage", { chat_id: owner, text: `👆 ${shortName(view)} (${where(view)}) — ဒီ card ပါ။ အပေါ်က ကိုးကားချက်ကို နှိပ်ရင် video ဆီ ရောက်မယ်။`, reply_parameters: { message_id: card.messageId, allow_sending_without_reply: true } });
         continue;
       }
+      // D-104: ⏸ on the day-before list holds that post (it is not posted by itself)
+      const holdMatch = /^hold:([0-9a-f]{10})$/.exec(String(q.data ?? ""));
+      if (holdMatch !== null) {
+        const view = holdByKey(dataDir, holdMatch[1]!, now);
+        await answer(view ? "⏸" : "ဒီခလုတ် မသုံးနိုင်တော့ပါ။");
+        if (view) await bot("sendMessage", { chat_id: owner, text: `⏸ ${view.publishAt.replace("T", " ")} ${view.platform} (${view.id}) ကို မတင်ပါ။ အချိန်သစ်နဲ့ တင်ချင်ရင် Claude ကို ပြောပါ။` });
+        continue;
+      }
+      // D-103: ✅ / ✏️ on "this is what I understood" — only ✅ spends anything
+      const ucMatch = /^uc:([0-9a-f]{8}):(ok|no)$/.exec(String(q.data ?? ""));
+      if (ucMatch !== null) {
+        const ok = ucMatch[2] === "ok";
+        const ask = answerAsk(dataDir, ucMatch[1]!, ok, now);
+        if (ask === undefined) {
+          await answer("ဒီခလုတ် မသုံးနိုင်တော့ပါ။");
+          continue;
+        }
+        await answer(ok ? "✅" : "✏️");
+        const messageId = Number(q.message?.message_id);
+        if (Number.isInteger(messageId)) await bot("editMessageReplyMarkup", { chat_id: owner, message_id: messageId, reply_markup: { inline_keyboard: [[{ text: ok ? "✅ ဟုတ်တယ်" : "✏️ မဟုတ်ဘူး", callback_data: "x" }]] } });
+        if (!ok) {
+          await bot("sendMessage", { chat_id: owner, text: "✏️ ဘယ်နေရာ လွဲနေလဲ ဒီ chat ထဲမှာ ရိုးရိုး ရေးပေးပါ။ အရင်ပြောတာနဲ့ ပေါင်းပြီး ပြန်နားလည်ကြည့်ပါမယ်။ ဘာမှ credit မသုံးသေးပါ။" });
+        } else if (ask.kind === "plan") {
+          if (money.aiAtlasPlan === undefined) await bot("sendMessage", { chat_id: owner, text: "⚠️ AI Atlas planner ကို ဖွင့်မထားပါ။" });
+          else {
+            await bot("sendMessage", { chat_id: owner, text: "✏️ သဘောတူတဲ့အတိုင်း plan ကို ပြင်နေပါတယ် (၁–၃ မိနစ်)..." });
+            const r = await money.aiAtlasPlan(bot, revisionNote(dataDir, ask.target, agreedNote(ask))).catch((error: unknown) => ({ ok: false, reason: error instanceof Error ? error.message.slice(0, 120) : "error" }));
+            if (!r.ok) await bot("sendMessage", { chat_id: owner, text: `⚠️ AI Atlas plan မလုပ်နိုင်ပါ: ${r.reason}` });
+          }
+        } else {
+          await bot("sendMessage", { chat_id: owner, text: `✅ သဘောတူပြီ။ "${ask.topic}" ကို ဒီအတိုင်း ပြင်ပြီး video ပြန်ထုတ်ပါမယ် (script အရင်စစ်ပြီးမှ အသံထုတ်မယ်)။` });
+        }
+        continue;
+      }
       const aiPlanMatch = /^ap:([0-9a-f]{8}):(ok|no)$/.exec(String(q.data ?? ""));
       if (aiPlanMatch !== null) {
-        const text = decidePlan(dataDir, aiPlanMatch[1]!, aiPlanMatch[2] as "ok" | "no", now);
+        const decided = decidePlan(dataDir, aiPlanMatch[1]!, aiPlanMatch[2] as "ok" | "no", now);
+        // D-096: an approved plan whose voice cannot start now says so at once
+        const hold = aiPlanMatch[2] === "ok" && decided.startsWith("✅") ? approvedPlanWarning(dataDir, aiPlanMatch[1]!, now) : undefined;
+        const text = hold ? `${decided}\n\n${hold}` : decided;
         await answer(aiPlanMatch[2] === "ok" ? "Approved" : "Rejected");
         await bot("sendMessage", { chat_id: owner, text });
         continue;
@@ -468,11 +522,13 @@ export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[
         await bot("sendMessage", { chat_id: owner, text: packageText(view, dataDir) });
         await sendPostFile(dataDir, bot, owner, view);
       } else if (match[1] === "r") {
-        await answer("ဘယ်အပိုင်း မှားလဲ ရွေးပါ");
+        await answer("ဘာပြင်ရမလဲ ရေးပို့ပါ");
         const keys = LESSON_AREAS.map((area) => ({ text: AREA_LABEL[area] ?? area, callback_data: `ra:${card.key}:${area}` }));
         const rowsOfTwo = [];
         for (let i = 0; i < keys.length; i += 2) rowsOfTwo.push(keys.slice(i, i + 2));
-        await bot("sendMessage", { chat_id: owner, text: `❌ ${view.requestId}: ဘယ်အပိုင်း ပြင်ရမလဲ?`, reply_markup: { inline_keyboard: rowsOfTwo } });
+        const asked = await bot("sendMessage", { chat_id: owner, text: `❌ ${view.requestId}: ဘာပြင်ရမလဲ? ဒီ chat ထဲမှာပဲ ရိုးရိုး ရေးပို့ပါ (ဥပမာ "စာတစ်ကြောင်း နှစ်ခါပြောနေတယ်")။ ခလုတ်ရွေးစရာ မလိုပါ (ရွေးချင်ရင် ရွေးလို့ရပါတယ်)။`, reply_markup: { inline_keyboard: rowsOfTwo } });
+        const askedId = Number((asked.result as { message_id?: unknown } | null)?.message_id);
+        write(dataDir, { type: "pending", key: card.key, area: "other", promptId: Number.isInteger(askedId) ? askedId : -1, time: now.toISOString(), open: true });
       } else {
         const area = match[3] ?? "";
         if (!(LESSON_AREAS as readonly string[]).includes(area)) {
@@ -482,7 +538,7 @@ export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[
         await answer(AREA_LABEL[area] ?? area);
         const prompt = await bot("sendMessage", { chat_id: owner, text: `✍️ ${view.requestId} — ${AREA_LABEL[area]}: ဘာကြောင့် Reject လဲ ဒီ message ကို Reply လုပ်ပြီး ရေးပေးပါ။`, reply_markup: { force_reply: true } });
         const promptId = Number((prompt.result as { message_id?: unknown } | null)?.message_id);
-        if (Number.isInteger(promptId)) write(dataDir, { type: "pending", key: card.key, area, promptId, time: now.toISOString() });
+        if (Number.isInteger(promptId)) write(dataDir, { type: "pending", key: card.key, area, promptId, time: now.toISOString(), open: true });
       }
       continue;
     }
@@ -490,15 +546,30 @@ export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[
     const m = update.message;
     if (m !== undefined) {
       if (String(m.from?.id) !== owner || String(m.chat?.id) !== owner || m.chat?.type !== "private") continue;
+      logTalk(dataDir, "owner", typeof m.text === "string" ? m.text : m.photo !== undefined ? `[photo]${typeof (m as { caption?: unknown }).caption === "string" ? ` ${(m as { caption?: string }).caption}` : ""}` : "[file]", now);
       const replyTo = Number(m.reply_to_message?.message_id);
-      const pending = all.filter((r): r is Pending => r.type === "pending" && r.promptId === replyTo).at(-1);
+      const pending = all.filter((r): r is Pending => r.type === "pending" && r.promptId === replyTo).at(-1) ?? (typeof m.text === "string" && m.text.trim() !== "" && !m.text.trim().startsWith("/") && !REVIEW_WORDS.test(m.text) && !STATUS_WORDS.test(m.text) ? openReject(all, now) : undefined);
       if (pending === undefined) {
         // Not a reject reason: a money line, a receipt picture, or an ordinary message (ignored).
         try {
-          const aiatlas = typeof m.text === "string" ? AIATLAS_WORDS.exec(m.text) : null;
-          if (aiatlas !== null && money.aiAtlasPlan !== undefined) {
-            await bot("sendMessage", { chat_id: owner, text: "🧭 AI Atlas page ရဲ့ အရင် video တွေကို ကြည့်ပြီး နောက် video ကို စီစဉ်နေပါတယ် (၁–၃ မိနစ်)..." });
-            const r = await money.aiAtlasPlan(bot, aiatlas[1]?.trim() || undefined).catch((error: unknown) => ({ ok: false, reason: error instanceof Error ? error.message.slice(0, 120) : "error" }));
+          // AI Atlas planner (D-082): plain words asking for a plan, or changes to a plan the owner rejected
+          const text = typeof m.text === "string" ? m.text.trim() : "";
+          // D-103: the owner's words right after "this is what I understood" (or its question, or ✏️) correct it:
+          // they are added to what was said before and understood again; nothing is spent until ✅
+          const correction = text !== "" && !text.startsWith("/") && money.understand !== undefined ? openCorrection(dataDir, now) : undefined;
+          // with the Chief on (D-083) only a Telegram Reply to a plan card, the owner's words within 2 hours of
+          // rejecting a plan (D-103), or the /aiatlas command go straight to the planner; any other words go to the
+          // Chief, who can ask the planner itself
+          const chiefOn = money.askChief !== undefined;
+          const reviseKey = correction === undefined && text !== "" && !text.startsWith("/") && money.aiAtlasPlan !== undefined && (!chiefOn || Number.isInteger(replyTo) || money.understand !== undefined) ? planToRevise(dataDir, replyTo, now) : undefined;
+          if (correction !== undefined && money.understand !== undefined) {
+            await money.understand(bot, { kind: correction.kind, target: correction.target, words: `${correction.words}\nThe owner then said: ${text}` });
+          } else if (reviseKey !== undefined && money.understand !== undefined) {
+            await money.understand(bot, { kind: "plan", target: reviseKey, words: text });
+          } else if (money.aiAtlasPlan !== undefined && (reviseKey !== undefined || (chiefOn ? /^\/aiatlas\b/i.test(text) : asksForAiAtlasPlan(text)))) {
+            const note = reviseKey !== undefined ? revisionNote(dataDir, reviseKey, text) : text.replace(/^\/?aiatlas\b/i, "").trim();
+            await bot("sendMessage", { chat_id: owner, text: reviseKey !== undefined ? "✏️ ပြောတဲ့အတိုင်း plan ကို ပြင်နေပါတယ် (၁–၃ မိနစ်)..." : "🧭 AI Atlas page ရဲ့ အရင် video တွေကို ကြည့်ပြီး နောက် video ကို စီစဉ်နေပါတယ် (၁–၃ မိနစ်)..." });
+            const r = await money.aiAtlasPlan(bot, note || undefined).catch((error: unknown) => ({ ok: false, reason: error instanceof Error ? error.message.slice(0, 120) : "error" }));
             if (!r.ok) await bot("sendMessage", { chat_id: owner, text: `⚠️ AI Atlas plan မလုပ်နိုင်ပါ: ${r.reason}` });
           } else if (typeof m.text === "string" && REVIEW_WORDS.test(m.text)) {
             await sendReviewList(eventLog, bot, now);
@@ -507,7 +578,7 @@ export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[
           } else if (typeof m.text === "string") {
             const handled = await handleMoneyText(eventLog, bot, owner, m.text, now);
             // anything else goes to the Chief (D-079); commands like /start are not
-            if (!handled && money.askChief !== undefined && m.text.trim() !== "" && !m.text.trim().startsWith("/")) await handleChiefText(eventLog, bot, owner, m.text, money.askChief, now);
+            if (!handled && money.askChief !== undefined && m.text.trim() !== "" && !m.text.trim().startsWith("/")) await handleChiefText(eventLog, bot, owner, m.text, money.askChief, now, chiefOps(eventLog, bot, owner, now, money));
           }
           else if (m.photo !== undefined || m.document !== undefined) {
             await handleReceiptPhoto(eventLog, bot, money.getFile ?? (async () => null), owner, m, { now, ...(money.apiKey !== undefined ? { apiKey: money.apiKey } : {}), ...(money.transport !== undefined ? { transport: money.transport } : {}) });
@@ -540,6 +611,110 @@ export async function handleUpdates(eventLog: string, bot: Bot, updates: Update[
   return decisions;
 }
 
+// The Chief's operations (D-083): what the owner asked for in plain words, done the same way as the buttons.
+function chiefOps(eventLog: string, bot: Bot, owner: string, now: Date, money: MoneyTools): (op: ChiefOp) => Promise<string> {
+  const dataDir = dirname(eventLog);
+  const findView = (id: unknown): ReviewView | undefined => {
+    const want = String(id ?? "");
+    const views = reviewViews(dataDir, now);
+    return views.find((v) => v.id === want) ?? views.filter((v) => v.requestId === want).sort((a, b) => (a.status === "waiting" ? -1 : 1) - (b.status === "waiting" ? -1 : 1))[0];
+  };
+  const cardOf = (reviewId: string): Card | undefined => rows(dataDir).filter((r): r is Card => r.type === "card" && r.reviewId === reviewId).at(-1);
+  return async (op) => {
+    if (op.op === "review_list") {
+      await sendReviewList(eventLog, bot, now);
+      return "";
+    }
+    if (op.op === "ai_atlas_plan") {
+      if (money.aiAtlasPlan === undefined) return "⚠️ AI Atlas planner ကို ဖွင့်မထားပါ။";
+      const note = typeof op.note === "string" ? op.note.slice(0, 1500) : "";
+      const r = await money.aiAtlasPlan(bot, note || undefined).catch((error: unknown) => ({ ok: false, reason: error instanceof Error ? error.message.slice(0, 120) : "error" }));
+      return r.ok ? "" : `⚠️ AI Atlas plan မလုပ်နိုင်ပါ: ${r.reason}`;
+    }
+    if (op.op === "analysis") {
+      if (!analysisEnabled(dataDir)) return "📊 Channel analysis ကို အခု Claude Duet က လုပ်ပေးပါတယ် (channel ၆ ခုလုံးရဲ့ data နဲ့)။ Duet app မှာ မေးပါ။";
+      if (money.analysis === undefined) return "⚠️ Analysis Desk ကို ဖွင့်မထားပါ။";
+      const channel = op.channel === "battle-atlas" ? "battle-atlas" : "ai-atlas";
+      await bot("sendMessage", { chat_id: owner, text: `📊 ${channel === "ai-atlas" ? "AI Atlas Myanmar" : "Battle Atlas"} ရဲ့ ကိန်းဂဏန်းတွေကို analysis လုပ်နေပါတယ် (၁–၃ မိနစ်)...` });
+      const r = await money.analysis(bot, channel, typeof op.note === "string" && op.note.trim() !== "" ? op.note.slice(0, 500) : undefined).catch((error: unknown) => ({ ok: false, reason: error instanceof Error ? error.message.slice(0, 120) : "error" }));
+      return r.ok ? "" : `⚠️ Analysis မလုပ်နိုင်ပါ: ${r.reason}`;
+    }
+    if (op.op === "studio_test") {
+      const id = testJob(dataDir, now);
+      return id ? `🧪 Test video (${id}) ကို Windows အခမဲ့အသံနဲ့ စထုတ်ပါမယ်။ Laptop မှာ Edge window ပွင့်လာပါမယ် (မပိတ်ပါနဲ့)၊ ၅–၁၀ မိနစ်အတွင်း ဖုန်းကို ပို့ပါမယ်။` : "Test လုပ်ဖို့ AI Atlas plan မရှိသေးပါ။ Plan အရင် တောင်းပါ။";
+    }
+    if (op.op === "content_plan") {
+      return changePlan(dataDir, op as unknown as PlanChange, now);
+    }
+    if (op.op === "studio_remake") {
+      if (money.aiAtlasPlan === undefined) return "⚠️ AI Atlas planner ကို ဖွင့်မထားပါ။";
+      const target = remakeTarget(dataDir, typeof op.id === "string" && op.id.trim() !== "" ? op.id.trim() : undefined, now);
+      if (target === undefined) return "ပြန်ထုတ်ရမယ့် AI Atlas video ကို မတွေ့ပါ။";
+      const feedback = [typeof op.feedback === "string" ? op.feedback.slice(0, 800) : "", target.feedback].filter(Boolean).join("; ");
+      // a Reject the studio has not remade yet is marked, so it is not remade twice
+      if (remakesDue(dataDir, now).some((d) => d.requestId === target.requestId)) markRemake(dataDir, target.requestId, target.reviewId, now);
+      await bot("sendMessage", { chat_id: owner, text: `✏️ "${target.topic}" ကို ပြင်ပြီး video ပြန်ထုတ်ပါမယ်။ Script ကို အရင် စစ်ပြီးမှ အသံထုတ်မယ်၊ ပြီးရင် video ကို ပို့မယ်။` });
+      const r = await money.aiAtlasPlan(bot, remakeNote(dataDir, { feedback, topic: target.topic, planFile: target.planFile }), true).catch((error: unknown) => ({ ok: false, reason: error instanceof Error ? error.message.slice(0, 120) : "error" }));
+      return r.ok ? "" : `⚠️ ပြန်မထုတ်နိုင်ပါ: ${r.reason}`;
+    }
+    if (op.op === "studio_retry") {
+      const id = retryJob(dataDir, typeof op.id === "string" && op.id.trim() !== "" ? op.id.trim() : undefined, now);
+      return id ? `🔁 ${id}: ပြန်ထုတ်ပါမယ် (၁–၂ မိနစ်အတွင်း စမယ်)။` : "ပြန်ထုတ်ရမယ့် AI Atlas video မရှိပါ။";
+    }
+    if (op.op === "plan_decision") {
+      const key = String(op.key ?? "").slice(0, 8);
+      const decided = decidePlan(dataDir, key, op.decision === "approve" ? "ok" : "no", now);
+      const hold = op.decision === "approve" && decided.startsWith("✅") ? approvedPlanWarning(dataDir, key, now) : undefined;
+      return hold ? `${decided}\n\n${hold}` : decided;
+    }
+    const view = findView(op.id);
+    if (view === undefined) return `⚠️ "${String(op.id ?? "").slice(0, 60)}" ဆိုတဲ့ video ကို မတွေ့ပါ။`;
+    const card = cardOf(view.id);
+    const name = `${view.requestId} (${PLATFORM_NAME[view.platform] ?? view.platform})`;
+    if (op.op === "undo_review") {
+      if (view.status === "waiting") return `${name} က စစ်ရန် စောင့်နေဆဲပါ။`;
+      undoDecision(dataDir, view.id, now);
+      if (card) {
+        write(dataDir, { type: "done", key: card.key, decision: "undone", time: now.toISOString() });
+        await bot("editMessageReplyMarkup", { chat_id: owner, message_id: card.messageId, reply_markup: buttons(card.key) });
+      }
+      return `↩️ ${name}: ဆုံးဖြတ်ချက်ကို ပြန်ဖျက်ပြီးပါပြီ။`;
+    }
+    if (view.status !== "waiting") return `${name} ကို ဆုံးဖြတ်ပြီးသားပါ (${view.status})။ ပြန်ပြင်ချင်ရင် "undo" လို့ ပြောပါ။`;
+    if (op.op === "approve_review") {
+      decide(dataDir, view.id, "approved", "", [], now);
+      if (card) {
+        write(dataDir, { type: "done", key: card.key, decision: "approved", time: now.toISOString() });
+        await bot("editMessageReplyMarkup", { chat_id: owner, message_id: card.messageId, reply_markup: decidedButtons(card.key, "approved") });
+      }
+      await bot("sendMessage", { chat_id: owner, text: packageText(view, dataDir) });
+      await sendPostFile(dataDir, bot, owner, view);
+      return `✅ ${name}: Approve လုပ်ပြီးပါပြီ။`;
+    }
+    if (op.op === "reject_review") {
+      const feedback = typeof op.feedback === "string" && op.feedback.trim() !== "" ? op.feedback.trim().slice(0, 2000) : "";
+      if (feedback === "") return "ဘာပြင်ရမလဲ နည်းနည်း ထပ်ပြောပေးပါ။";
+      const area = (LESSON_AREAS as readonly string[]).includes(String(op.area)) ? String(op.area) : "other";
+      const result = decide(dataDir, view.id, "rejected", feedback, [area], now);
+      if (card) {
+        write(dataDir, { type: "done", key: card.key, decision: "rejected", time: now.toISOString() });
+        await bot("editMessageReplyMarkup", { chat_id: owner, message_id: card.messageId, reply_markup: decidedButtons(card.key, "rejected") });
+      }
+      return `❌ ${name}: ပြင်ရမယ့်အချက်ကို မှတ်ပြီးပါပြီ — "${feedback.slice(0, 200)}"${result.revision ? `\nScript ပြန်ရေးဖို့ ${result.revision} ကို ထည့်ထားပါတယ်။` : ""}`;
+    }
+    return "";
+  };
+}
+
+// The newest Reject the owner pressed in the last few hours that has no written reason yet: a plain message
+// right after it is that reason (owners type, they don't use Telegram's Reply).
+function openReject(all: Row[], now: Date): Pending | undefined {
+  const last = all.filter((r): r is Pending => r.type === "pending" && r.open === true).at(-1);
+  if (last === undefined || now.getTime() - Date.parse(last.time) > OPEN_REJECT_MS) return undefined;
+  const decided = all.some((r) => r.type === "done" && (r as Done).key === last.key && Date.parse((r as Done).time) >= Date.parse(last.time));
+  return decided ? undefined : last;
+}
+
 export function savedOffset(dataDir: string): number {
   const last = rows(dataDir).filter((r): r is Offset => r.type === "offset").at(-1);
   return last?.next ?? 0;
@@ -547,11 +722,11 @@ export function savedOffset(dataDir: string): number {
 
 // Runs inside the office: long-polls Telegram for button presses (about one call every 25 seconds) and sends
 // cards for new reviews every minute. Stops with the office.
-export function phoneReviewLoop(eventLog: string, token: string | undefined, fetchImpl: NotifyFetch | undefined, now: () => Date, extra: { apiKey?: string; askChief?: AskChief; status?: () => string; aiAtlasPlan?: MoneyTools["aiAtlasPlan"] } = {}): { stop: () => void } {
+export function phoneReviewLoop(eventLog: string, token: string | undefined, fetchImpl: NotifyFetch | undefined, now: () => Date, extra: { apiKey?: string; askChief?: AskChief; status?: () => string; aiAtlasPlan?: MoneyTools["aiAtlasPlan"]; analysis?: MoneyTools["analysis"]; understand?: MoneyTools["understand"] } = {}): { stop: () => void } {
   const dataDir = dirname(eventLog);
   if (readNotifySettings(dataDir) === null || !validToken(token) || fetchImpl === undefined) return { stop: () => undefined };
-  const bot = makeBot(token, fetchImpl);
-  const money: MoneyTools = { getFile: makeFileGet(token, fetchImpl), ...(extra.apiKey !== undefined ? { apiKey: extra.apiKey } : {}), ...(extra.askChief !== undefined ? { askChief: extra.askChief } : {}), ...(extra.status !== undefined ? { status: extra.status } : {}), ...(extra.aiAtlasPlan !== undefined ? { aiAtlasPlan: extra.aiAtlasPlan } : {}) };
+  const bot = makeBot(token, fetchImpl, (text) => logTalk(dataDir, "bot", text, now()));
+  const money: MoneyTools = { getFile: makeFileGet(token, fetchImpl), ...(extra.apiKey !== undefined ? { apiKey: extra.apiKey } : {}), ...(extra.askChief !== undefined ? { askChief: extra.askChief } : {}), ...(extra.status !== undefined ? { status: extra.status } : {}), ...(extra.aiAtlasPlan !== undefined ? { aiAtlasPlan: extra.aiAtlasPlan } : {}), ...(extra.analysis !== undefined ? { analysis: extra.analysis } : {}), ...(extra.understand !== undefined ? { understand: extra.understand } : {}) };
   let running = true;
   const controller = new AbortController();
   let checking = false;

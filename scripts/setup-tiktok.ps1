@@ -7,8 +7,9 @@
 # Before this (once): at developers.tiktok.com sign in, Manage apps -> Connect an app, then
 #   - Platform: Desktop. Terms of Service URL and Privacy Policy URL: the Battle Atlas pages
 #     https://minhtetaung20.github.io/ai-agent-company-portfolio/terms.html and .../privacy.html
-#   - Add products: Login Kit (Desktop redirect URI: http://127.0.0.1:49251/callback/) and Content Posting API
-#     (leave "Direct Post" off). Scopes: user.info.basic and video.upload.
+#   - Add products: Login Kit (Desktop redirect URI: http://127.0.0.1:49251/callback/), Content Posting API
+#     (leave "Direct Post" off) and Display API. Scopes: user.info.basic, user.info.stats, video.list and
+#     video.upload (D-097: the two read scopes let the company read followers and each video's views).
 #   - Sandbox: create a sandbox and add both TikTok accounts as target users (works without TikTok's review),
 #     or submit the app for review.
 #   - Copy the Client key and Client secret (of the sandbox if you use it).
@@ -18,7 +19,7 @@
 #   2. opens TikTok's sign-in page: log in to the right TikTok account and press Authorize,
 #   3. keeps that account's refresh token in Windows Credential Manager
 #      ("capy-company/tiktok-refresh-battle-atlas" or "...-ai-atlas"),
-#   4. turns TikTok drafts on in company\data\publish-settings.json.
+#   4. leaves TikTok drafts as the owner set them (off the first time; D-099).
 # Your TikTok password is typed only on TikTok's own page. To take the access back: TikTok app -> Settings ->
 # Security -> Manage app permissions.
 
@@ -53,8 +54,8 @@ Write-Host "--------------------------------------"
 Write-Host "  1. Battle Atlas (battleatlas.official)"
 Write-Host "  2. AI Atlas Myanmar (aiatlas.mm)"
 $which = (Read-Host "Which TikTok account? Type 1 or 2, then Enter").Trim()
-if ($which -eq "1") { $secretName = "tiktok-refresh-battle-atlas"; $accountName = "Battle Atlas" }
-elseif ($which -eq "2") { $secretName = "tiktok-refresh-ai-atlas"; $accountName = "AI Atlas Myanmar" }
+if ($which -eq "1") { $secretName = "tiktok-refresh-battle-atlas"; $accountName = "Battle Atlas"; $handle = "battleatlas.official" }
+elseif ($which -eq "2") { $secretName = "tiktok-refresh-ai-atlas"; $accountName = "AI Atlas Myanmar"; $handle = "aiatlas.mm" }
 else { Stop-Setup "Please type 1 or 2. Nothing was saved." }
 
 $client = $null
@@ -80,12 +81,13 @@ $verifier = -join ($bytes | ForEach-Object { $chars[$_ % $chars.Length] })
 $sha = [System.Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::ASCII.GetBytes($verifier))
 $challenge = -join ($sha | ForEach-Object { $_.ToString("x2") })
 $state = [Guid]::NewGuid().ToString("N")
-$auth = "https://www.tiktok.com/v2/auth/authorize/?client_key=" + [Uri]::EscapeDataString($client.clientKey) + "&scope=" + [Uri]::EscapeDataString("user.info.basic,video.upload") + "&response_type=code&redirect_uri=" + [Uri]::EscapeDataString($redirect) + "&state=" + $state + "&code_challenge=" + $challenge + "&code_challenge_method=S256&disable_auto_auth=1"
+$auth = "https://www.tiktok.com/v2/auth/authorize/?client_key=" + [Uri]::EscapeDataString($client.clientKey) + "&scope=" + [Uri]::EscapeDataString("user.info.basic,user.info.stats,video.list,video.upload") + "&response_type=code&redirect_uri=" + [Uri]::EscapeDataString($redirect) + "&state=" + $state + "&code_challenge=" + $challenge + "&code_challenge_method=S256&disable_auto_auth=1"
 
 $listener = New-Object System.Net.HttpListener
 $listener.Prefixes.Add($redirect)
 try { $listener.Start() } catch { Stop-Setup "The local address 127.0.0.1:49251 is busy. Close other setup windows and try again." }
-Write-Host ("Opening TikTok's page. Log in to the " + $accountName + " TikTok account and press Authorize.")
+Write-Host ("Opening TikTok's page. Log in to the " + $accountName + " TikTok account (@" + $handle + ") and press Authorize.")
+Write-Host "If the page shows the other account, first log out of it on tiktok.com (or switch account), then authorize."
 Start-Process $auth
 $task = $listener.GetContextAsync()
 if (-not $task.Wait([TimeSpan]::FromMinutes(5))) { $listener.Stop(); Stop-Setup "No answer from TikTok within 5 minutes. Nothing was saved." }
@@ -104,6 +106,7 @@ $body = @{ client_key = $client.clientKey; client_secret = $client.clientSecret;
 try { $tokens = Invoke-RestMethod -Method Post -Uri ($api + "/oauth/token/") -ContentType "application/x-www-form-urlencoded" -Body $body } catch { Stop-Setup "TikTok did not accept the sign-in. Check the Client key and secret. Nothing was saved." }
 if ([string]::IsNullOrWhiteSpace($tokens.refresh_token)) { Stop-Setup ("TikTok gave no lasting sign-in (" + $tokens.error + "). Nothing was saved.") }
 if ([string]$tokens.scope -notmatch "video\.upload") { Stop-Setup "The video.upload permission was not given. Add Content Posting API to the app and try again. Nothing was saved." }
+if ([string]$tokens.scope -notmatch "video\.list" -or [string]$tokens.scope -notmatch "user\.info\.stats") { Write-Host "Note: the read permissions (user.info.stats, video.list) were not given, so the company cannot read this account's numbers. Add Display API to the app and run this again when you can." }
 
 $name = "(unknown)"
 try {
@@ -111,12 +114,29 @@ try {
   if ($me.data.user.display_name) { $name = $me.data.user.display_name }
 } catch { }
 
+# D-101: the sign-in must be the chosen account. Its videos' share links carry the handle; if the browser was
+# logged in to the other account, nothing is saved (otherwise the company would read and post to the wrong one).
+$got = $null
+try {
+  $list = Invoke-RestMethod -Method Post -Uri ($api + "/video/list/?fields=id,share_url") -Headers @{ Authorization = "Bearer " + $tokens.access_token } -ContentType "application/json; charset=UTF-8" -Body '{"max_count":5}'
+  foreach ($v in @($list.data.videos)) { if ([string]$v.share_url -match 'tiktok\.com/@([\w.]+)/') { $got = $Matches[1].ToLower(); break } }
+} catch { }
+if ($null -ne $got -and $got -ne $handle) {
+  $tokens = $null
+  Stop-Setup ("This sign-in is @" + $got + ", not @" + $handle + " (" + $accountName + "). Nothing was saved. On tiktok.com log out of @" + $got + " (or switch account) and log in as @" + $handle + ", then run setup-tiktok.cmd again and choose " + $which + ".")
+}
+if ($null -eq $got) { Write-Host ("Could not see the account's handle (no videos yet). Check the name below is " + $accountName + ".") }
+
 Set-CapySecret "tiktok-client" ((@{ clientKey = $client.clientKey; clientSecret = $client.clientSecret }) | ConvertTo-Json -Compress)
 Set-CapySecret $secretName $tokens.refresh_token
 $tokens = $null
-Update-PublishSettings $repo "tiktok" @{ enabled = $true }
+# D-099: signing in never turns drafts on; the first time they start off, later the owner's choice stays.
+$currentTt = $null
+try { $currentTt = (Get-Content -Raw -Encoding UTF8 (Join-Path $repo "company\data\publish-settings.json") | ConvertFrom-Json).tiktok } catch { }
+if ($null -eq $currentTt -or $null -eq $currentTt.enabled) { Update-PublishSettings $repo "tiktok" @{ enabled = $false } }
 Write-Host ""
-Write-Host ("Saved. TikTok account: " + $name + " (" + $accountName + ")")
-Write-Host "TikTok drafts are on. Open the app again (desktop icon) so the office uses it."
+Write-Host ("Saved. TikTok account: " + $name + " (" + $accountName + ", @" + $handle + ")")
+Write-Host "The company can now read this account's numbers. TikTok drafts stay as you set them (off unless you turned them on)."
+Write-Host "Open the app again (desktop icon) so the office uses it."
 Write-Host "For the other TikTok account, run setup-tiktok.cmd again and choose the other number."
 Read-Host "Press Enter to close" | Out-Null

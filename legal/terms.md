@@ -1,13 +1,22 @@
 # Terms of Service — Battle Atlas Company
 
-_Last updated: 14 December 2026_
+_Last updated: 18 December 2026_
 
-Battle Atlas Company is a private tool run by the owner of the Battle Atlas and AI Atlas Myanmar channels. It is not offered to the public.
+Battle Atlas Company is a private desktop tool run by the owner of the Battle Atlas and AI Atlas Myanmar channels. It is not offered to the public.
 
-1. **Who can use it.** Only the channel owner signs in, and only with the owner's own TikTok, YouTube and Facebook accounts.
-2. **What it does.** It reads the owner's own channel numbers (followers, video views) so the owner can see them on a private dashboard. With the owner's approval for each video, it may also place a finished video in the owner's own TikTok inbox as a draft; the owner decides whether to post it.
-3. **No other users.** It does not sign in, read or post for anyone else.
-4. **Ending access.** The owner can remove the app's access at any time in TikTok (Settings → Security → Manage app permissions), Google (Security → Third-party access) or Facebook (Settings → Business integrations).
-5. **No warranty.** The tool is provided as is, for the owner's own use.
+1. **YouTube.** This tool uses YouTube API Services. By using it you agree to be bound by the [YouTube Terms of Service](https://www.youtube.com/t/terms). The [Privacy Policy](privacy.md) explains what data it uses; the [Google Privacy Policy](https://www.google.com/policies/privacy) also applies.
+2. **Who can use it.** Only the channel owner signs in, and only with the owner's own YouTube, Facebook and TikTok accounts.
+3. **What it does.** For the owner's own channels only, and with the owner's approval:
+   - reads his channel numbers for a private dashboard;
+   - uploads finished videos, thumbnails and subtitles at the time he chose;
+   - writes a first comment;
+   - replies politely to viewers' comments;
+   - places TikTok videos in his inbox as drafts for him to post.
+4. **No other users.** It does not sign in, read or post for anyone else.
+5. **Ending access.** The owner can remove the tool's access at any time:
+   - Google: <https://security.google.com/settings/security/permissions>
+   - Facebook: Settings → Business integrations
+   - TikTok: Settings → Security → Manage app permissions
+6. **No warranty.** The tool is provided as is, for the owner's own use.
 
-Questions: open an issue at https://github.com/minhtetaung20/ai-agent-company-portfolio/issues
+Questions: open an issue at <https://github.com/minhtetaung20/ai-agent-company-portfolio/issues>

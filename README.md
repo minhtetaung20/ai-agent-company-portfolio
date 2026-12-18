@@ -2,6 +2,8 @@
 
 **An autonomous content studio run by AI agents, with a human owner who approves every release.**
 
+> **Battle Atlas Company** (the name the platforms see) uses YouTube API Services: [about the tool](legal/README.md) · [Privacy Policy](legal/privacy.md) · [Terms of Service](legal/terms.md)
+
 The software plans, writes, illustrates, voices, edits and packages short history videos for a multi-platform
 channel (TikTok, YouTube, Facebook), in English and Burmese, on a single Windows laptop. A Chief agent takes the
 owner's requests and delegates to floor managers, who hand work to their staff. Nothing is published, paid for or
@@ -70,7 +72,7 @@ coffee breaks, the city follows Japan's time, season and live weather, and each 
 - **Frame-exact video in the browser**: frames are drawn at exact timestamps and encoded with WebCodecs, so a slow laptop takes longer but never drops frames; audio is mixed and loudness-normalised in JavaScript.
 - **Playbook as code**: platform rules (length, captions, AI labels, safe areas, loudness) live in a versioned rules file and block releases that break them.
 - **Decision log**: every behaviour change is recorded with its reason and consequence (`docs/DECISIONS.md`, 60+ entries).
-- **Tests**: 447 automated tests (`node --test`) covering money limits, security checks, pipelines and pages.
+- **Tests**: 527 automated tests (`node --test`) covering money limits, security checks, pipelines and pages.
 
 ## Repository layout
 

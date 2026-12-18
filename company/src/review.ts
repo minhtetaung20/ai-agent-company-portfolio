@@ -111,7 +111,10 @@ export function reviewViews(dataDir: string, now = new Date()): ReviewView[] {
     if (r.type === "package") {
       const { type: _t, ...pkg } = r;
       const { readyBy, dueBy } = reviewDeadlines(pkg.publishAt);
-      views.set(pkg.id, { ...pkg, status: "waiting", dueAt: dueBy, late: Date.parse(pkg.createdAt) > jstToMs(readyBy) });
+      // made after the usual deadline (a same-day ready-folder video): due 20 minutes before posting instead
+      const lateMade = Date.parse(pkg.createdAt) > jstToMs(dueBy);
+      const dueAt = lateMade ? msToJst(jstToMs(pkg.publishAt) - 20 * 60_000) : dueBy;
+      views.set(pkg.id, { ...pkg, status: "waiting", dueAt, late: Date.parse(pkg.createdAt) > jstToMs(readyBy) });
     } else if (r.type === "decision") {
       const view = views.get(r.id);
       if (view) {

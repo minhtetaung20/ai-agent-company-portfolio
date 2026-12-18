@@ -86,7 +86,8 @@ Remove-Variable notifyToken
 $uploadSecrets = @(
   @("youtube-client", "CAPY_YT_CLIENT"), @("youtube-refresh", "CAPY_YT_REFRESH"), @("youtube-refresh-my", "CAPY_YT_REFRESH_MY"),
   @("facebook-page-token", "CAPY_FB_PAGE_TOKEN"), @("facebook-page-token-aiatlas", "CAPY_FB_PAGE_TOKEN_AIATLAS"),
-  @("tiktok-client", "CAPY_TT_CLIENT"), @("tiktok-refresh-battle-atlas", "CAPY_TT_REFRESH_BA"), @("tiktok-refresh-ai-atlas", "CAPY_TT_REFRESH_AIA"))
+  @("tiktok-client", "CAPY_TT_CLIENT"), @("tiktok-refresh-battle-atlas", "CAPY_TT_REFRESH_BA"), @("tiktok-refresh-ai-atlas", "CAPY_TT_REFRESH_AIA"),
+  @("elevenlabs-key", "CAPY_ELEVEN_KEY"), @("github-stats-token", "CAPY_GH_STATS_TOKEN"), @("windsor-api-key", "CAPY_WINDSOR_KEY"))
 foreach ($pair in $uploadSecrets) {
   $secret = Get-CapySecret $pair[0]
   if (-not [string]::IsNullOrWhiteSpace($secret)) { Set-Item -Path ("Env:" + $pair[1]) -Value $secret }

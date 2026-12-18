@@ -1,6 +1,8 @@
 import * as THREE from "/vendor/three.module.js";
+import { buildInterior, interiorStep, paintBoards, tagWord } from "/office-interior.js";
+import { CONSOLE_CSS, createConsole } from "/office-console.js";
 
-// Live office v6: the company is one glass tower in the middle of a New York-style downtown. Light, sun,
+// Live office v7 (interiors and control room: D-088): the company is one glass tower in the middle of a New York-style downtown. Light, sun,
 // moon, stars, snow and what people wear follow the time and season in Japan.
 // Hover a band of floors to see the department, click it to open that floor as a cut-away model
 // with its agents at work and a card of live numbers. Display only: everything shown comes from
@@ -39,7 +41,7 @@ const DEPARTMENTS = [
   },
   {
     id: "studio", name: "Video Studio", from: 26, to: 34, color: "#ff9ec4",
-    blurb: "Turns each written script into a storyboard: one card per shot with its time, narration line, prompt and how it will be made. Mock only, no credits.",
+    blurb: "Makes the videos. AI Atlas Myanmar: an approved plan gets its voice (ElevenLabs), is drawn and encoded on this computer and goes to your phone for review. Battle Atlas storyboards are planned here too.",
     agents: [
       { name: "Director", role: "Visual director", shirt: "#6b3d6b" },
       { name: "Voice", role: "Voice producer", shirt: "#3d556b" },
@@ -49,7 +51,7 @@ const DEPARTMENTS = [
   },
   {
     id: "posting", name: "Posting Desk", from: 17, to: 25, color: "#7fe0b5",
-    blurb: "Keeps the day-by-day plan for every platform and checks each video against the channel rules.",
+    blurb: "Keeps the content plan: which days each channel posts, the review cards on your phone, and the uploads after you approve (switched off by you for now).",
     agents: [
       { name: "Scheduler", role: "Posting plan", shirt: "#2e6b55" },
       { name: "Checker", role: "Platform rules", shirt: "#55402e" },
@@ -58,7 +60,7 @@ const DEPARTMENTS = [
   },
   {
     id: "analytics", name: "Analytics Lab", from: 8, to: 16, color: "#ffc36b",
-    blurb: "Reads each post's numbers and says what to keep and what to change.",
+    blurb: "The Analysis Desk studies each channel's own numbers and your decisions, then advises what to post, when and how long. The Strategist turns that into the next video plan for your OK.",
     agents: [
       { name: "Analyst", role: "Retention and reach", shirt: "#6b4a2e" },
       { name: "Strategist", role: "Next video ideas", shirt: "#2e4a6b" },
@@ -66,6 +68,13 @@ const DEPARTMENTS = [
     kind: "analytics",
   },
 ];
+
+const AGENT_STATE = {
+  working: { word: "Working", color: "#46d19a" },
+  thinking: { word: "Thinking", color: "#f5b942" },
+  waiting: { word: "Needs you", color: "#ff6b6b" },
+  idle: { word: "Idle", color: "#9aa6c4" },
+};
 
 const STATUS = {
   working: { word: "Working", color: "#f5b942" },
@@ -76,6 +85,7 @@ const STATUS = {
 };
 
 let state = null;
+let live = null;
 
 // ---------- small helpers ----------
 
@@ -331,8 +341,16 @@ const CSS = `
 .tw-back{all:unset;position:absolute;left:max(16px,env(safe-area-inset-left));top:72px;cursor:pointer;padding:9px 16px;border-radius:999px;background:rgba(255,255,255,.92);color:#16203a;font-weight:600;font-size:13px;box-shadow:0 8px 24px rgba(0,0,0,.25)}
 .tw-back:focus-visible{outline:2px solid #fff;outline-offset:3px}
 .tw-tags{position:absolute;inset:0;pointer-events:none}
-.tw-tag{position:absolute;transform:translate(-50%,-100%);font-size:11px;font-weight:600;white-space:nowrap;padding:2px 8px;border-radius:999px;background:rgba(255,255,255,.92);color:#16203a;box-shadow:0 4px 12px rgba(0,0,0,.2);display:flex;align-items:center;gap:5px}
-.tw-tag i{width:7px;height:7px;border-radius:50%;display:inline-block}
+.tw-tag{all:unset;position:absolute;transform:translate(-50%,-100%);font-size:12px;font-weight:600;white-space:nowrap;padding:4px 11px 4px 9px;border-radius:999px;background:rgba(16,18,26,.82);color:#f3f5fa;border:1px solid rgba(255,255,255,.16);box-shadow:0 6px 18px rgba(0,0,0,.35);display:flex;align-items:center;gap:7px;pointer-events:auto;cursor:pointer;backdrop-filter:blur(6px)}
+.tw-tag:hover,.tw-tag.sel{background:rgba(255,255,255,.95);color:#12151d}
+.tw-tag:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.tw-tag i{width:8px;height:8px;border-radius:50%;display:inline-block}
+.tw-tag em{font-style:normal;font-weight:500;opacity:.7}
+.tw-tag.busy i{animation:twp 1.2s infinite}
+@keyframes twp{50%{opacity:.3}}
+.tw-ctl{all:unset;cursor:pointer;color:#12151d;font-size:12px;letter-spacing:.08em;text-transform:uppercase;font-weight:700;padding:7px 14px;border-radius:999px;background:#e8c27a}
+.tw-ctl:hover{background:#f3d79b}
+.tw-ctl:focus-visible{outline:2px solid #fff;outline-offset:2px}
 .tw-fade{position:absolute;inset:0;background:#0b1430;opacity:0;pointer-events:none;transition:opacity .45s}
 .tw-fade.on{opacity:1}
 @media (max-width:820px){
@@ -1232,82 +1250,6 @@ function rounded(w, h, d, radius, mat, x, y, z, parent) {
   return mesh;
 }
 
-function desk(g, x, z, rot = 0) {
-  const M = mats();
-  const d = new THREE.Group();
-  box(1.8, 0.06, 0.8, M.oak, 0, 0.75, 0, d);
-  box(0.05, 0.72, 0.7, M.white, -0.85, 0.37, 0, d);
-  box(0.05, 0.72, 0.7, M.white, 0.85, 0.37, 0, d);
-  box(0.7, 0.42, 0.04, M.dark, 0, 1.06, -0.25, d);
-  box(0.66, 0.38, 0.01, M.screen, 0, 1.06, -0.226, d);
-  box(0.08, 0.2, 0.08, M.dark, 0, 0.86, -0.28, d);
-  box(0.45, 0.02, 0.15, M.white, 0, 0.79, 0.1, d);
-  d.position.set(x, 0, z);
-  d.rotation.y = rot;
-  g.add(d);
-  return d;
-}
-
-function chair(g, x, z, rot = 0) {
-  const M = mats();
-  const c = new THREE.Group();
-  box(0.5, 0.08, 0.5, M.dark, 0, 0.48, 0, c);
-  box(0.5, 0.5, 0.06, M.dark, 0, 0.78, 0.24, c);
-  box(0.06, 0.44, 0.06, M.white, 0, 0.24, 0, c);
-  c.position.set(x, 0, z);
-  c.rotation.y = rot;
-  g.add(c);
-  return c;
-}
-
-function sofa(g, x, z, rot = 0, w = 2.6) {
-  const M = mats();
-  const s = new THREE.Group();
-  rounded(w, 0.42, 0.95, 0.21, M.fabric, 0, 0.3, 0, s);
-  rounded(w, 0.55, 0.28, 0.14, M.fabric, 0, 0.62, 0.36, s);
-  rounded(0.3, 0.5, 0.95, 0.14, M.fabric, -w / 2 + 0.1, 0.48, 0, s);
-  rounded(0.3, 0.5, 0.95, 0.14, M.fabric, w / 2 - 0.1, 0.48, 0, s);
-  s.position.set(x, 0, z);
-  s.rotation.y = rot;
-  g.add(s);
-}
-
-function plant(g, x, z, size = 1) {
-  const M = mats();
-  const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.22 * size, 0.17 * size, 0.45 * size, 16), M.pot);
-  pot.position.set(x, 0.225 * size, z);
-  pot.castShadow = true;
-  g.add(pot);
-  for (let i = 0; i < 5; i += 1) {
-    const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.24 * size, 10, 8), M.leaf);
-    leaf.position.set(x + Math.cos(i * 1.3) * 0.15 * size, (0.6 + i * 0.12) * size, z + Math.sin(i * 1.3) * 0.15 * size);
-    leaf.castShadow = true;
-    g.add(leaf);
-  }
-}
-
-function roundTable(g, x, z, r = 0.9) {
-  const M = mats();
-  const top = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.06, 32), M.white);
-  top.position.set(x, 0.74, z);
-  top.castShadow = true;
-  g.add(top);
-  const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.25, 0.72, 12), M.oak);
-  leg.position.set(x, 0.36, z);
-  g.add(leg);
-}
-
-function wallScreen(g, x, y, z, w, h, paint, rot = 0) {
-  const tex = canvasTexture(512, Math.round(512 * (h / w)), paint);
-  const s = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex }));
-  s.position.set(x, y, z);
-  s.rotation.y = rot;
-  g.add(s);
-  const frame = box(w + 0.1, h + 0.1, 0.05, mats().dark, x, y, z - 0.03, g);
-  frame.rotation.y = rot;
-  return s;
-}
-
 function person(agent, seed) {
   const M = mats();
   const r = rand(seed);
@@ -1477,331 +1419,6 @@ function poseSit(p, t, typing) {
   u.head.rotation.x = typing ? -0.08 : 0.05;
 }
 
-function buildFloor(dept) {
-  const M = mats();
-  let dashboard = null;
-  const scene = new THREE.Scene();
-  scene.background = canvasTexture(16, 512, (g, w, h) => {
-    const grad = g.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, "#2a3566");
-    grad.addColorStop(1, "#0d1330");
-    g.fillStyle = grad;
-    g.fillRect(0, 0, w, h);
-  });
-  scene.add(new THREE.HemisphereLight("#fff6ea", "#5a6690", 1.25));
-  const sun = new THREE.DirectionalLight("#fff1dc", 2.1);
-  sun.position.set(-14, 22, 12);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.camera.left = -18;
-  sun.shadow.camera.right = 18;
-  sun.shadow.camera.top = 12;
-  sun.shadow.camera.bottom = -12;
-  sun.shadow.bias = -0.0004;
-  sun.shadow.radius = 4;
-  scene.add(sun);
-
-  const g = new THREE.Group();
-  const W = 26;
-  const D = 13;
-  // Slab with a cut edge and the wood floor.
-  box(W + 0.6, 0.6, D + 0.6, M.base, 0, -0.3, 0, g).castShadow = false;
-  const floor = box(W, 0.04, D, M.floor, 0, 0.02, 0, g);
-  floor.castShadow = false;
-  // Back windows with the city behind.
-  const view = new THREE.Mesh(new THREE.PlaneGeometry(W, 3.2), M.view);
-  view.position.set(0, 1.65, -D / 2 - 0.6);
-  g.add(view);
-  const view2 = new THREE.Mesh(new THREE.PlaneGeometry(D, 3.2), M.view);
-  view2.position.set(-W / 2 - 0.6, 1.65, 0);
-  view2.rotation.y = Math.PI / 2;
-  g.add(view2);
-  box(W, 3.1, 0.05, M.glass, 0, 1.6, -D / 2, g).castShadow = false;
-  box(0.05, 3.1, D, M.glass, -W / 2, 1.6, 0, g).castShadow = false;
-  for (let x = -W / 2; x <= W / 2; x += 2.6) box(0.08, 3.1, 0.08, M.white, x, 1.6, -D / 2, g);
-  for (let z = -D / 2; z <= D / 2; z += 2.6) box(0.08, 3.1, 0.08, M.white, -W / 2, 1.6, z, g);
-  box(W, 0.12, 0.12, M.white, 0, 3.15, -D / 2, g);
-  box(0.12, 0.12, D, M.white, -W / 2, 3.15, 0, g);
-  // Cut-away interior walls (low, with a dark cut top like a model).
-  const wall = (w, d, x, z) => {
-    box(w, 2.2, d, M.wall, x, 1.1, z, g);
-    box(w, 0.03, d, M.wallCut, x, 2.215, z, g);
-  };
-  wall(0.15, 5.2, -6.5, -3.9);
-  wall(4.2, 0.15, -10.9, -1.3);
-  wall(0.15, 5.2, 7, -3.9);
-  wall(3, 0.15, 8.5, -1.3);
-  wall(0.15, 4, 7, 4.5);
-  // Front and right outer walls are cut low so the model reads like a doll's house.
-  box(W, 0.45, 0.15, M.wall, 0, 0.225, D / 2, g);
-  box(W, 0.03, 0.15, M.wallCut, 0, 0.465, D / 2, g);
-  box(0.15, 0.45, D, M.wall, W / 2, 0.225, 0, g);
-  box(0.15, 0.03, D, M.wallCut, W / 2, 0.465, 0, g);
-
-  // Meeting room (back left): table and chairs.
-  box(3.2, 0.06, 1.3, M.white, -10, 0.75, -4, g);
-  box(0.1, 0.72, 0.9, M.oak, -11.3, 0.36, -4, g);
-  box(0.1, 0.72, 0.9, M.oak, -8.7, 0.36, -4, g);
-  for (const dx of [-1.1, 0, 1.1]) {
-    chair(g, -10 + dx, -4.95, 0);
-    chair(g, -10 + dx, -3.05, Math.PI);
-  }
-  plant(g, -12.2, -1.8, 1.2);
-
-  // Lounge (front right): sofa, rug, coffee table, kitchen counter.
-  const rug = new THREE.Mesh(new THREE.CircleGeometry(1.9, 48), new THREE.MeshStandardMaterial({ color: "#e3d6c4", roughness: 1 }));
-  rug.rotation.x = -Math.PI / 2;
-  rug.position.set(10, 0.05, 2.6);
-  g.add(rug);
-  sofa(g, 10, 4.6, Math.PI, 3.2);
-  roundTable(g, 10, 2.4, 0.6);
-  box(4.6, 0.95, 0.75, M.white, 10, 0.48, -5.4, g);
-  box(4.6, 0.05, 0.8, M.oak, 10, 0.97, -5.4, g);
-  for (const sx of [8.4, 9.3]) {
-    const stool = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.7, 16), M.dark);
-    stool.position.set(sx, 0.35, -4.5);
-    g.add(stool);
-  }
-  // Coffee machine, cups and a fridge.
-  box(0.4, 0.5, 0.38, M.dark, 11.6, 1.25, -5.45, g);
-  box(0.3, 0.06, 0.2, new THREE.MeshStandardMaterial({ color: "#c0392b", emissive: "#ff5a3c", emissiveIntensity: 0.6 }), 11.6, 1.42, -5.25, g);
-  for (const cx of [10.6, 10.8]) {
-    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.04, 0.1, 12), M.white);
-    cup.position.set(cx, 1.05, -5.3);
-    g.add(cup);
-  }
-  box(0.9, 2.1, 0.75, new THREE.MeshStandardMaterial({ color: "#dfe3e8", roughness: 0.3, metalness: 0.4 }), 12.7, 1.05, -3.6, g);
-  plant(g, 12.3, 0.2, 1.4);
-  plant(g, -1, 5.6, 1.1);
-
-  // Open office (centre): one desk per agent, in two facing rows.
-  const people = [];
-  const slots = [];
-  const count = Math.max(6, dept.agents.length + 2);
-  for (let i = 0; i < count; i += 1) {
-    const row = i % 2;
-    const col = Math.floor(i / 2);
-    const x = -4.2 + col * 2.9;
-    const z = row === 0 ? -1.2 : 1.4;
-    const rot = row === 0 ? 0 : Math.PI;
-    desk(g, x, z, rot);
-    chair(g, x, z + (row === 0 ? 0.75 : -0.75), rot);
-    slots.push({ x, z: z + (row === 0 ? 0.62 : -0.62), rot });
-  }
-
-  const deskRug = new THREE.Mesh(new THREE.PlaneGeometry(10.5, 5.4), new THREE.MeshStandardMaterial({ color: "#cfc3b2", roughness: 1 }));
-  deskRug.rotation.x = -Math.PI / 2;
-  deskRug.position.set(-0.6, 0.045, 0.1);
-  deskRug.receiveShadow = true;
-  g.add(deskRug);
-  plant(g, -6, 2.8, 1.1);
-  plant(g, 5.5, -5.6, 1.2);
-  box(0.5, 1.6, 2.4, M.oak, -12.6, 0.8, 3.6, g);
-  sofa(g, -10.4, 4.9, Math.PI, 2.6);
-
-  // Department pieces.
-  if (dept.kind === "scripts") {
-    for (let i = 0; i < 4; i += 1) {
-      box(1.4, 2, 0.4, M.oak, -5.4 + i * 1.5, 1, -5.9, g);
-      for (let k = 0; k < 4; k += 1) box(1.3, 0.04, 0.38, M.white, -5.4 + i * 1.5, 0.25 + k * 0.5, -5.88, g);
-    }
-  }
-  if (dept.kind === "studio") {
-    const green = new THREE.Mesh(new THREE.PlaneGeometry(4, 2.6), new THREE.MeshStandardMaterial({ color: "#3fbf6a", roughness: 1 }));
-    green.position.set(0, 1.3, -6.1);
-    g.add(green);
-    const tripod = new THREE.Group();
-    for (let k = 0; k < 3; k += 1) {
-      const leg = box(0.04, 1.4, 0.04, M.dark, Math.cos(k * 2.1) * 0.25, 0.65, Math.sin(k * 2.1) * 0.25, tripod);
-      leg.rotation.z = Math.cos(k * 2.1) * 0.25;
-      leg.rotation.x = -Math.sin(k * 2.1) * 0.25;
-    }
-    box(0.45, 0.3, 0.6, M.dark, 0, 1.45, 0, tripod);
-    tripod.position.set(0, 0, -3.6);
-    g.add(tripod);
-    const softbox = box(0.9, 0.9, 0.1, new THREE.MeshStandardMaterial({ color: "#fff", emissive: "#fff6e0", emissiveIntensity: 0.9 }), 2.2, 2, -4.4, g);
-    softbox.rotation.y = -0.6;
-  }
-  if (dept.kind === "posting") {
-    wallScreen(g, 0, 1.75, -6.2, 4.2, 1.6, (c, w, h) => {
-      c.fillStyle = "#0f172a";
-      c.fillRect(0, 0, w, h);
-      c.fillStyle = "#cbd5e1";
-      c.font = "bold 22px sans-serif";
-      c.fillText("Posting plan", 18, 34);
-      for (let d = 0; d < 7; d += 1) {
-        c.fillStyle = "rgba(255,255,255,0.08)";
-        c.fillRect(18 + d * 69, 52, 62, h - 70);
-        for (let k = 0; k < 3; k += 1) {
-          c.fillStyle = ["#7fe0b5", "#8fb8ff", "#ff9ec4"][k];
-          c.fillRect(24 + d * 69, 62 + k * 26, 50, 16);
-        }
-      }
-    });
-  }
-  if (dept.kind === "analytics") {
-    wallScreen(g, 0, 1.75, -6.2, 4.2, 1.6, (c, w, h) => {
-      c.fillStyle = "#0f172a";
-      c.fillRect(0, 0, w, h);
-      c.fillStyle = "#cbd5e1";
-      c.font = "bold 22px sans-serif";
-      c.fillText("Watch time", 18, 34);
-      const bars = [0.3, 0.45, 0.38, 0.62, 0.55, 0.8, 0.7];
-      bars.forEach((v, i) => {
-        c.fillStyle = "#ffc36b";
-        c.fillRect(30 + i * 66, h - 20 - v * (h - 70), 44, v * (h - 70));
-      });
-    });
-  }
-  if (dept.kind === "executive") {
-    box(3, 0.08, 1.2, M.oak, 3.5, 0.78, -4.6, g);
-    box(2.9, 0.72, 0.1, M.dark, 3.5, 0.38, -4.1, g);
-    chair(g, 3.5, -5.4, Math.PI);
-    sofa(g, -2.5, -5.2, 0, 2.8);
-    // The company dashboard on the wall, redrawn from the live numbers.
-    const canvas = document.createElement("canvas");
-    canvas.width = 1024;
-    canvas.height = 440;
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = 8;
-    const screen = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 2.4), new THREE.MeshBasicMaterial({ map: tex }));
-    screen.position.set(-1.2, 1.85, -6.2);
-    g.add(screen);
-    box(5.75, 2.55, 0.06, M.dark, -1.2, 1.85, -6.24, g);
-    dashboard = { canvas, tex };
-  }
-
-  scene.add(g);
-
-  // Agents: each has a desk; when not working they get coffee, chat in the lounge or look out.
-  dept.agents.forEach((agent, index) => {
-    const p = person(agent, index * 31 + dept.id.length * 7);
-    const slot = slots[index];
-    const s0 = { x: slot.x, z: slot.z + (slot.rot === 0 ? 0.13 : -0.13), rot: slot.rot };
-    p.userData.agent = agent;
-    p.userData.seat = s0;
-    p.userData.phase = index * 1.7;
-    p.userData.brain = { mode: "sit", path: [], task: "desk", until: 5 + index * 7, spot: null, gesture: "" };
-    p.userData.lane = (index - (dept.agents.length - 1) / 2) * 0.55;
-    p.position.set(s0.x, 0, s0.z);
-    p.rotation.y = s0.rot;
-    poseSit(p, 0, true);
-    scene.add(p);
-    people.push(p);
-  });
-  return { scene, people, size: { W, D }, spots: floorSpots(dept), dashboard };
-}
-
-
-// ---------- office life ----------
-
-const CORRIDOR_Z = 3.2;
-const AISLE_Z = 0.1;
-
-function floorSpots(dept) {
-  const window = dept.kind === "executive" ? [{ x: 3.6, z: -3.4, face: [3.5, -4.6] }, { x: 5.4, z: -3.3, face: [3.5, -4.6] }] : [{ x: 4.9, z: -3.8, face: [4.9, -6.5] }, { x: 3.3, z: -4.6, face: [3.3, -6.5] }];
-  return {
-    coffee: [{ x: 11.6, z: -4.55, face: [11.6, -5.5], gesture: "coffee" }, { x: 10.7, z: -4.55, face: [10.7, -5.5], gesture: "coffee" }],
-    chat: [{ x: 8.8, z: 2.1, face: [10, 2.4], gesture: "talk" }, { x: 11.2, z: 1.7, face: [10, 2.4], gesture: "drink" }, { x: 10.1, z: 1.1, face: [10, 2.4], gesture: "talk" }],
-    window: window.map((w) => ({ ...w, gesture: "drink" })),
-  };
-}
-
-// Points from a place out to the corridor, nearest first.
-function exitChain(place) {
-  if (place.kind === "desk") {
-    const gapX = place.x + 1.45;
-    return [{ x: place.x, z: AISLE_Z }, { x: gapX, z: AISLE_Z }, { x: gapX, z: CORRIDOR_Z }];
-  }
-  if (place.kind === "coffee") return [{ x: 11.4, z: -3.4 }, { x: 11.6, z: 0.4 }, { x: 7.8, z: 1.5 }, { x: 6.4, z: CORRIDOR_Z }];
-  if (place.kind === "chat") return [{ x: 7.8, z: 1.5 }, { x: 6.4, z: CORRIDOR_Z }];
-  return [{ x: 5.6, z: -2.4 }, { x: 5.6, z: CORRIDOR_Z }];
-}
-
-// Each person keeps their own lane in the corridor so two people never walk inside each other.
-function route(from, to, lane = 0) {
-  const shift = (pt) => (pt.z === CORRIDOR_Z ? { x: pt.x, z: pt.z + lane } : pt);
-  const out = exitChain(from).map(shift);
-  const back = exitChain(to).slice().reverse().map(shift);
-  return [...out, ...back, { x: to.x, z: to.z }];
-}
-
-function faceAngle(dx, dz) {
-  return Math.atan2(-dx, -dz);
-}
-
-function chooseTask(p, busy, taken, spots, r) {
-  const roll = r();
-  const desk = busy ? 0.78 : 0.3;
-  if (roll < desk) return { kind: "desk", x: p.userData.seat.x, z: p.userData.seat.z };
-  const order = roll < desk + (1 - desk) * 0.4 ? ["coffee", "chat", "window"] : roll < desk + (1 - desk) * 0.75 ? ["chat", "coffee", "window"] : ["window", "chat", "coffee"];
-  for (const kind of order) {
-    const free = spots[kind].filter((spot) => !taken.has(spot));
-    if (free.length > 0) {
-      const spot = free[Math.floor(r() * free.length)];
-      return { kind, x: spot.x, z: spot.z, spot };
-    }
-  }
-  return { kind: "desk", x: p.userData.seat.x, z: p.userData.seat.z };
-}
-
-function lifeStep(f, busy, t, dt) {
-  const r = f.rng || (f.rng = rand(4242));
-  const taken = new Set(f.people.map((p) => p.userData.brain.spot).filter(Boolean));
-  for (const p of f.people) {
-    const u = p.userData;
-    const b = u.brain;
-    if (b.mode === "walk") {
-      const target = b.path[0];
-      const dx = target.x - p.position.x;
-      const dz = target.z - p.position.z;
-      const dist = Math.hypot(dx, dz);
-      const step = 1.25 * dt;
-      if (dist <= step) {
-        p.position.x = target.x;
-        p.position.z = target.z;
-        b.path.shift();
-        if (b.path.length === 0) {
-          if (b.task === "desk") {
-            b.mode = "sit";
-            p.rotation.y = u.seat.rot;
-            b.until = t + (busy ? 14 + r() * 16 : 6 + r() * 8);
-          } else {
-            b.mode = "stand";
-            p.rotation.y = faceAngle(b.spot.face[0] - p.position.x, b.spot.face[1] - p.position.z);
-            b.until = t + 7 + r() * 9;
-          }
-        }
-      } else {
-        p.position.x += (dx / dist) * step;
-        p.position.z += (dz / dist) * step;
-        const want = faceAngle(dx, dz);
-        let diff = want - p.rotation.y;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        p.rotation.y += diff * Math.min(1, dt * 10);
-      }
-      poseWalk(p, t * 7.5 + u.phase);
-      continue;
-    }
-    if (b.mode === "sit") poseSit(p, t + u.phase, busy || b.task === "desk");
-    else poseStand(p, t + u.phase, b.spot ? b.spot.gesture : "");
-    if (t < b.until || reduceMotion) continue;
-    const from = b.task === "desk" ? { kind: "desk", x: u.seat.x, z: u.seat.z } : { kind: b.task, x: p.position.x, z: p.position.z };
-    const next = chooseTask(p, busy, taken, f.spots, r);
-    if (next.kind === "desk" && b.task === "desk") {
-      b.until = t + 8 + r() * 10;
-      continue;
-    }
-    b.task = next.kind;
-    b.spot = next.spot || null;
-    if (b.spot) taken.add(b.spot);
-    b.path = route(from, next, u.lane);
-    b.mode = "walk";
-  }
-}
-
 // ---------- the company dashboard (Executive Floor wall) ----------
 
 function yen(n) {
@@ -1861,9 +1478,15 @@ function drawDashboard(board, st) {
 // ---------- status from live data ----------
 
 function deptStatus(dept) {
+  const agents = live && live.agents;
+  if (agents) {
+    const states = dept.agents.map((a) => (agents[a.name] ? agents[a.name].state : "idle"));
+    if (states.includes("working") || states.includes("thinking")) return "working";
+    if (states.includes("waiting")) return "needs";
+  }
   const desk = state && state.desk;
-  if (!desk) return dept.kind === "studio" ? "building" : "idle";
-  if (dept.kind === "studio") return (desk.storyboards || []).length > 0 ? "ready" : "building";
+  if (!desk) return "idle";
+  if (dept.kind === "studio") return live && (live.pipeline || []).length > 0 ? "ready" : "idle";
   if (dept.kind === "scripts") {
     if (desk.scripts.some((s) => s.state === "Stopped" || s.state === "Broken")) return "needs";
     if (desk.scripts.some((s) => s.state === "Waiting to run")) return "working";
@@ -1890,7 +1513,7 @@ async function start() {
     return;
   }
   const style = el("style");
-  style.textContent = CSS;
+  style.textContent = CSS + CONSOLE_CSS;
   document.head.append(style);
 
   const root = el("div", "tw-root");
@@ -1920,6 +1543,8 @@ async function start() {
     nav.append(a);
     navLinks.set(href, a);
   }
+  const controlButton = el("button", "tw-ctl", "Control room");
+  nav.prepend(controlButton);
   top.append(brand, nav);
   const dir = el("div", "tw-dir");
   const tip = el("div", "tw-tip");
@@ -1971,7 +1596,15 @@ async function start() {
   let hover = null;
 
   const view = { yaw: -0.55, pitch: 0.26, dist: 300, focusY: 72, targetFocusY: 72, targetDist: 300 };
-  const fview = { yaw: 0.55, pitch: 0.78, dist: 34, targetDist: 34 };
+  const fview = { yaw: 0.5, pitch: 0.72, dist: 40, targetDist: 40, target: new THREE.Vector3(), want: new THREE.Vector3(), follow: null };
+  const kit = { mats, box, rounded, person, canvasTexture, poseSit, poseStand, poseWalk };
+  const board = createConsole(root, { departments: DEPARTMENTS, onClose: () => {} });
+  controlButton.addEventListener("click", () => board.open(null));
+  const openAgent = (person) => {
+    fview.follow = person;
+    fview.targetDist = narrow() ? 30 : 21;
+    board.open(person.userData.agent.name);
+  };
 
   function resize() {
     const w = root.clientWidth;
@@ -2043,9 +1676,24 @@ async function start() {
   renderer.domElement.addEventListener("pointerup", (e) => {
     const wasClick = drag && drag.moved < 6;
     drag = null;
-    if (!wasClick || mode !== "tower") return;
+    if (!wasClick) return;
     const rect = renderer.domElement.getBoundingClientRect();
     pointer.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+    if (mode === "floor" && current) {
+      ray.setFromCamera(pointer, floorCam);
+      const f = floors.get(current.id);
+      const hit = ray.intersectObjects(f.people, true)[0];
+      if (hit) {
+        let o = hit.object;
+        while (o && !f.people.includes(o)) o = o.parent;
+        if (o) openAgent(o);
+      } else if (fview.follow) {
+        fview.follow = null;
+        fview.targetDist = narrow() ? 78 : 54;
+      }
+      return;
+    }
+    if (mode !== "tower") return;
     ray.setFromCamera(pointer, cityCam);
     const hit = ray.intersectObjects(city.zones, false)[0];
     if (hit) enterFloor(hit.object.userData.dept);
@@ -2059,7 +1707,7 @@ async function start() {
   renderer.domElement.addEventListener("wheel", (e) => {
     e.preventDefault();
     if (mode === "tower") view.targetDist = Math.max(125, Math.min(420, view.targetDist + e.deltaY * 0.25));
-    else fview.targetDist = Math.max(18, Math.min(90, fview.targetDist + e.deltaY * 0.03));
+    else fview.targetDist = Math.max(11, Math.min(96, fview.targetDist + e.deltaY * 0.03));
   }, { passive: false });
   back.addEventListener("click", () => leaveFloor());
   window.addEventListener("keydown", (e) => {
@@ -2082,17 +1730,20 @@ async function start() {
   }
 
   function enterFloor(dept) {
-    if (!floors.has(dept.id)) floors.set(dept.id, buildFloor(dept));
+    if (!floors.has(dept.id)) floors.set(dept.id, buildInterior(dept, kit, japanClock().month));
     drawDashboard(floors.get(dept.id).dashboard, state);
+    paintBoards(floors.get(dept.id), live, dept);
     setHover(dept);
     tip.style.opacity = "0";
     transition(() => {
       mode = "floor";
       current = dept;
-      fview.yaw = 0.55;
-      fview.pitch = 0.78;
-      fview.dist = narrow() ? 90 : 66;
-      fview.targetDist = narrow() ? 74 : 50;
+      fview.yaw = 0.5;
+      fview.pitch = 0.72;
+      fview.dist = narrow() ? 96 : 72;
+      fview.targetDist = narrow() ? 78 : 54;
+      fview.follow = null;
+      fview.target.set(0, 0, 0);
       dir.hidden = true;
       hint.hidden = true;
       back.hidden = false;
@@ -2160,10 +1811,18 @@ async function start() {
       const li = el("li");
       const row = el("div", "row");
       const dot = el("span", "tw-dot");
-      dot.style.background = st.color;
+      const info = live && live.agents && live.agents[a.name];
+      const mine = info ? AGENT_STATE[info.state] || AGENT_STATE.idle : st;
+      dot.style.background = mine.color;
       dot.style.marginLeft = "0";
       row.append(dot, el("b", "", a.name), el("small", "", a.role));
-      li.append(row, el("small", "", st.word));
+      li.append(row, el("small", "", info ? `${mine.word} · ${info.text}` : st.word));
+      li.style.cursor = "pointer";
+      li.addEventListener("click", () => {
+        const f = floors.get(dept.id);
+        const person = f && f.people.find((p) => p.userData.agent.name === a.name);
+        if (person) openAgent(person);
+      });
       return li;
     }, "")));
     if (!desk) {
@@ -2190,17 +1849,21 @@ async function start() {
         row.append(el("span", "tw-pill", r.platform), el("span", "", r.title));
         li.append(row, el("small", "", `${r.views} views · watched ${r.watched}`), el("small", "", r.verdict));
         return li;
-      }, "No numbers yet. Send Claude a screenshot of a post's analytics.")));
+      }, "No numbers yet. Ask the Chief on Telegram for an analysis.")));
     } else if (dept.kind === "studio") {
+      const jobs = (live && live.pipeline) || [];
+      body.append(section("AI Atlas videos", listOf(jobs, (j) => {
+        const li = el("li");
+        li.append(el("span", "", `${j.test ? "TEST · " : ""}${j.topic}`), el("small", "", j.failed ? `Stopped: ${j.failed}` : j.state === "done" ? `Finished${j.seconds ? ` · ${Math.round(j.seconds)} s` : ""}${j.review ? ` · review ${j.review}` : ""}` : j.state === "voice" ? "Recording the voice" : "Putting the video together"));
+        return li;
+      }, "No video yet. Approve a plan on Telegram and it is made here.")));
       body.append(section("Storyboards", listOf(desk.storyboards || [], (b) => {
         const li = el("li");
         const a = el("a", "", b.topic);
         a.href = `/studio/${encodeURIComponent(b.id)}`;
-        li.append(a, el("small", "", `${b.shots} shots · ${b.seconds} s · ${b.map} map, ${b.image} image, ${b.clip} clip · mock, 0 credits`));
-        for (const check of b.checks) li.append(el("small", "", check === "Storyboard OK." ? check : `! ${check}`));
+        li.append(a, el("small", "", `${b.shots} shots · ${b.seconds} s`));
         return li;
       }, "No storyboards yet.")));
-      body.append(section("Status", el("p", "", "Mock only. Maps are drawn in code for free; images and clips will come from Higgsfield once the owner connects it with a key and a credit ceiling.")));
     } else {
       const s = state.summary || {};
       const stat = el("div", "tw-stat");
@@ -2250,13 +1913,34 @@ async function start() {
           if (item) item.dot.style.background = STATUS[deptStatus(dept)].color;
         }
         if (mode === "floor") renderCard();
+        board.update(live, state);
       }
     } catch {
       // keep the last state
     }
   }
+  async function loadLive() {
+    try {
+      const response = await fetch("/office-live.json", { cache: "no-store" });
+      if (!response.ok) return;
+      const next = await response.json();
+      if (!next || !next.agents) return;
+      live = next;
+      board.update(live, state);
+      for (const dept of DEPARTMENTS) {
+        const item = dirButtons.get(dept.id);
+        if (item) item.dot.style.background = STATUS[deptStatus(dept)].color;
+        if (floors.has(dept.id)) paintBoards(floors.get(dept.id), live, dept);
+      }
+      if (mode === "floor") renderCard();
+    } catch {
+      // keep the last one
+    }
+  }
   await load();
+  await loadLive();
   setInterval(load, 15000);
+  setInterval(loadLive, 4000);
 
   const wanted = DEPARTMENTS.find((d) => `#${d.id}` === location.hash);
   if (wanted) enterFloor(wanted);
@@ -2265,9 +1949,13 @@ async function start() {
 
   const clock = new THREE.Clock();
   const tmp = new THREE.Vector3();
+  // ?speed=4 plays office life faster (a preview aid; the default is real time)
+  const speed = Math.max(1, Math.min(20, Number(new URLSearchParams(location.search).get("speed")) || 1));
+  let simTime = 0;
   function frame() {
-    const dt = Math.min(clock.getDelta(), 0.05);
-    const t = clock.elapsedTime;
+    const dt = Math.min(clock.getDelta(), 0.05) * speed;
+    simTime += dt;
+    const t = simTime;
     if (mode === "tower") {
       const k = 1 - Math.exp(-dt * 3);
       const streetFocus = 6 + 66 * Math.max(0, Math.min(1, (view.dist - 70) / 200));
@@ -2297,9 +1985,15 @@ async function start() {
       renderer.render(city.scene, cityCam);
     } else if (current) {
       const f = floors.get(current.id);
-      fview.dist += (fview.targetDist - fview.dist) * (1 - Math.exp(-dt * 3));
-      floorCam.position.set(Math.sin(fview.yaw) * Math.cos(fview.pitch) * fview.dist, Math.sin(fview.pitch) * fview.dist, Math.cos(fview.yaw) * Math.cos(fview.pitch) * fview.dist);
-      floorCam.lookAt(0, 0, 0);
+      const ease = 1 - Math.exp(-dt * 3);
+      fview.dist += (fview.targetDist - fview.dist) * ease;
+      if (fview.follow) fview.want.set(fview.follow.position.x, 1.0, fview.follow.position.z);
+      else fview.want.set(0, 0, 0);
+      fview.target.lerp(fview.want, ease);
+      const drift = reduceMotion || drag || board.isOpen ? 0 : Math.sin(t * 0.09) * 0.07;
+      const fy = fview.yaw + drift;
+      floorCam.position.set(fview.target.x + Math.sin(fy) * Math.cos(fview.pitch) * fview.dist, fview.target.y + Math.sin(fview.pitch) * fview.dist, fview.target.z + Math.cos(fy) * Math.cos(fview.pitch) * fview.dist);
+      floorCam.lookAt(fview.target);
       // Keep the model clear of the card: on wide screens shift the view left by half the card.
       const cw = root.clientWidth;
       const chh = root.clientHeight;
@@ -2307,31 +2001,47 @@ async function start() {
       const shiftY = narrow() ? chh * 0.14 : 0;
       floorCam.setViewOffset(cw, chh, shiftX, shiftY, cw, chh);
       const status = deptStatus(current);
-      const busy = status === "working" || status === "needs";
-      lifeStep(f, busy, t, dt);
+      interiorStep(f, kit, live && live.agents, !live && (status === "working" || status === "needs"), t, dt, reduceMotion);
       const items = [];
       for (const p of f.people) {
         p.userData.head.getWorldPosition(tmp);
-        tmp.y += 0.32;
+        tmp.y += 0.34;
         tmp.project(floorCam);
-        items.push({ x: (tmp.x * 0.5 + 0.5) * root.clientWidth, y: (-tmp.y * 0.5 + 0.5) * root.clientHeight, agent: p.userData.agent, doing: p.userData.brain });
+        items.push({ x: (tmp.x * 0.5 + 0.5) * root.clientWidth, y: (-tmp.y * 0.5 + 0.5) * root.clientHeight, person: p });
       }
-      if (tags.childElementCount !== items.length) {
-        tags.replaceChildren(...items.map(() => {
-          const tag = el("div", "tw-tag");
-          tag.append(el("i"), el("span"));
+      if (tags.childElementCount !== items.length || tags.dataset.floor !== current.id) {
+        tags.dataset.floor = current.id;
+        tags.replaceChildren(...items.map((item) => {
+          const tag = el("button", "tw-tag");
+          tag.append(el("i"), el("span"), el("em"));
+          tag.addEventListener("click", () => openAgent(item.person));
           return tag;
         }));
       }
-      const color = STATUS[status].color;
+      // tags that would sit on top of each other are pushed apart
+      const order = items.map((item, i) => ({ item, i })).sort((a, b) => a.item.y - b.item.y);
+      for (let a = 0; a < order.length; a += 1) {
+        for (let b = 0; b < a; b += 1) {
+          const p = order[b].item;
+          const q = order[a].item;
+          if (Math.abs(p.x - q.x) < 150 && q.y - p.y < 28) q.y = p.y + 28;
+        }
+      }
       items.forEach((item, i) => {
         const tag = tags.children[i];
+        const u = item.person.userData;
         tag.style.left = `${item.x}px`;
         tag.style.top = `${item.y}px`;
-        tag.firstChild.style.background = color;
-        const doing = item.doing.mode === "walk" ? "" : item.doing.task === "coffee" ? " · coffee" : item.doing.task === "chat" ? " · chatting" : item.doing.task === "window" ? " · break" : "";
-        const label = `${item.agent.name}${doing}`;
-        if (tag.lastChild.textContent !== label) tag.lastChild.textContent = label;
+        const word = tagWord(item.person);
+        const key = `${u.agent.name}|${word}|${u.state}`;
+        if (tag.dataset.key !== key) {
+          tag.dataset.key = key;
+          tag.children[0].style.background = (AGENT_STATE[u.state] || AGENT_STATE.idle).color;
+          tag.children[1].textContent = u.agent.name;
+          tag.children[2].textContent = `· ${word}`;
+          tag.classList.toggle("busy", u.state === "working" || u.state === "thinking");
+        }
+        tag.classList.toggle("sel", fview.follow === item.person);
       });
       renderer.render(f.scene, floorCam);
     }

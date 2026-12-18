@@ -47,3 +47,42 @@ test("the office starts at sign-in without a window, leaves a running office alo
   assert.match(task, /start-app\.ps1"\) \+ "`" -Background"/);
   assert.match(task, /-MultipleInstances IgnoreNew/);
 });
+
+test("D-097: Facebook setup asks for read_insights and never turns uploads on again; the GitHub token is kept and loaded by name", () => {
+  const fb = readFileSync(join(SCRIPTS, "setup-facebook.ps1"), "utf8");
+  assert.match(fb, /read_insights/);
+  assert.doesNotMatch(fb, /\$fb = @\{ enabled = \$true \}/);
+  assert.match(fb, /if \(\$null -eq \$currentFb -or \$null -eq \$currentFb\.enabled\) \{ \$fb\.enabled = \$true \}/);
+  const gh = readFileSync(join(SCRIPTS, "setup-github-stats.ps1"), "utf8");
+  assert.match(gh, /Set-CapySecret "github-stats-token" \$token/);
+  assert.match(gh, /Read-Hidden/);
+  assert.doesNotMatch(gh, /Write-Host[^\n]*\$token/);
+  assert.match(readFileSync(join(SCRIPTS, "start-app.ps1"), "utf8"), /@\("github-stats-token", "CAPY_GH_STATS_TOKEN"\)/);
+  assert.match(readFileSync(join(SCRIPTS, "setup-tiktok.ps1"), "utf8"), /user\.info\.stats,video\.list/);
+});
+
+test("D-099: YouTube setup never turns uploads on", () => {
+  const yt = readFileSync(join(SCRIPTS, "setup-youtube.ps1"), "utf8");
+  assert.doesNotMatch(yt, /@\{ enabled = \$true \}/);
+  assert.match(yt, /Update-PublishSettings \$repo \$part @\{ enabled = \$false \}/);
+});
+
+test("D-099: setup-youtube never reuses the -Channel parameter's name (PowerShell names ignore case)", () => {
+  const yt = readFileSync(join(SCRIPTS, "setup-youtube.ps1"), "utf8");
+  const uses = [...yt.matchAll(/\$channel\b(?!Title)/gi)].map((m) => m[0]);
+  assert.ok(uses.every((u) => u === "$Channel"), uses.join(","));
+});
+
+test("D-099: TikTok setup never turns drafts on", () => {
+  const tt = readFileSync(join(SCRIPTS, "setup-tiktok.ps1"), "utf8");
+  assert.doesNotMatch(tt, /"tiktok" @\{ enabled = \$true \}/);
+  assert.match(tt, /"tiktok" @\{ enabled = \$false \}/);
+});
+
+test("D-101: TikTok setup saves nothing when the sign-in is the other account", () => {
+  const tt = readFileSync(join(SCRIPTS, "setup-tiktok.ps1"), "utf8");
+  assert.match(tt, /\$handle = "battleatlas\.official"/);
+  assert.match(tt, /\$handle = "aiatlas\.mm"/);
+  const check = tt.indexOf("$got -ne $handle");
+  assert.ok(check > 0 && check < tt.indexOf('Set-CapySecret "tiktok-client"'), "the handle check comes before anything is saved");
+});

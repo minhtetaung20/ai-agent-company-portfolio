@@ -84,7 +84,10 @@ const ENV = {
   CAPY_TT_REFRESH_BA: "rft.battle-atlas-1",
   CAPY_TT_REFRESH_AIA: "rft.ai-atlas-1",
 };
-const ALL_ON = { youtube: { enabled: true }, youtubeMy: { enabled: true }, facebook: { enabled: true, pageId: "111222333", aiAtlasPageId: "444555666" }, tiktok: { enabled: true } };
+// D-091: approvals after 2026-12-10 09:30Z go up at their posting time (here 2026-12-11 21:00 JST = 12:00Z)
+const T0 = new Date("2026-12-11T06:00:00Z");
+const POST = new Date("2026-12-11T12:05:00Z");
+const ALL_ON = { youtube: { enabled: true, audited: true }, youtubeMy: { enabled: true, audited: true }, facebook: { enabled: true, pageId: "111222333", aiAtlasPageId: "444555666" }, tiktok: { enabled: true } };
 
 test("platform targets and credentials: Shorts go to the English channel, youtube_my to the Myanmar one", () => {
   assert.deepEqual(["youtube", "youtube_shorts", "youtube_my", "facebook", "tiktok", "instagram"].map(targetOf), ["youtube", "youtube", "youtube_my", "facebook", "tiktok", undefined]);
@@ -110,17 +113,17 @@ test("youtube_my, Shorts and the AI Atlas Facebook Page are uploaded with the ri
   try {
     writeFileSync(join(data, "publish-settings.json"), JSON.stringify(ALL_ON));
     writeFileSync(join(ai, "ready", "prompt-tips.mp4"), Buffer.alloc(900, 4));
-    const my = createPackage(data, { requestId: "ba-x", platform: "youtube_my", publishAt: "2026-12-09T20:00", caption: "ဂိုဂူရီယို" }, NOW);
+    const my = createPackage(data, { requestId: "ba-x", platform: "youtube_my", publishAt: "2026-12-11T21:00", caption: "ဂိုဂူရီယို" }, T0);
     assert.equal(my.video, "ba-x.my.mp4", "the Burmese video");
-    const shorts = createPackage(data, { requestId: "ba-x-c1", platform: "youtube_shorts", publishAt: "2026-12-08T07:00", caption: "clip" }, NOW);
-    const aiFb = createPackage(data, { requestId: "aia-prompt-tips", platform: "facebook", publishAt: "2026-12-07T20:00", caption: "AI tips", channel: "ai-atlas", video: "prompt-tips.mp4" }, NOW);
-    for (const v of [my, shorts, aiFb]) decide(data, v.id, "approved", "", [], NOW);
+    const shorts = createPackage(data, { requestId: "ba-x-c1", platform: "youtube_shorts", publishAt: "2026-12-11T21:00", caption: "clip" }, T0);
+    const aiFb = createPackage(data, { requestId: "aia-prompt-tips", platform: "facebook", publishAt: "2026-12-11T21:00", caption: "AI tips", channel: "ai-atlas", video: "prompt-tips.mp4" }, T0);
+    for (const v of [my, shorts, aiFb]) decide(data, v.id, "approved", "", [], T0);
     // the office builds packages on approval; here directly
-    for (const v of reviewViews(data, NOW).filter((x) => x.status === "approved")) buildPackage(data, v);
+    for (const v of reviewViews(data, T0).filter((x) => x.status === "approved")) buildPackage(data, v);
     assert.equal(readFileSync(join(content, "packages", my.id, "title.txt"), "utf8").trim(), "ဂိုဂူရီယို ကျဆုံးခြင်း", "Burmese title");
     assert.ok(readFileSync(join(ai, "packages", aiFb.id, "FINAL.mp4")).length === 900, "AI Atlas package under content/ai-atlas");
     const h = fakeHttp();
-    const done = await publishStep(log, credentialsFromEnv(ENV), h.http, NOW);
+    const done = await publishStep(log, credentialsFromEnv(ENV), h.http, POST);
     assert.equal(done.length, 3);
     const starts = h.calls.filter((c) => c.url.includes("uploadType=resumable"));
     const metas = starts.map((c) => JSON.parse(String(c.body)) as { snippet: { defaultLanguage: string } });
@@ -138,20 +141,20 @@ test("offline: uploads wait without using up a try, then go when the internet is
   const { dir, data, log, content } = setup();
   try {
     writeFileSync(join(data, "publish-settings.json"), JSON.stringify(ALL_ON));
-    const v = createPackage(data, { requestId: "ba-x", platform: "youtube", publishAt: "2026-12-06T23:00", caption: "x" }, NOW);
-    decide(data, v.id, "approved", "", [], NOW);
+    const v = createPackage(data, { requestId: "ba-x", platform: "youtube", publishAt: "2026-12-11T21:00", caption: "x" }, T0);
+    decide(data, v.id, "approved", "", [], T0);
     pkg(content, v.id, { "FINAL.mp4": Buffer.alloc(10), "title.txt": "T" });
     for (let i = 0; i < 5; i += 1) {
       resetNet();
-      assert.deepEqual(await publishStep(log, credentialsFromEnv(ENV), fakeHttp({ offline: true }).http, NOW), []);
+      assert.deepEqual(await publishStep(log, credentialsFromEnv(ENV), fakeHttp({ offline: true }).http, POST), []);
       assert.equal(netState().online, false, "the office now knows it is offline");
     }
     assert.equal(publishRows(data).filter((r) => r.type === "failed").length, 0, "no try used");
     const quiet = fakeHttp();
-    assert.deepEqual(await publishStep(log, credentialsFromEnv(ENV), quiet.http, NOW), [], "while offline nothing is tried");
+    assert.deepEqual(await publishStep(log, credentialsFromEnv(ENV), quiet.http, POST), [], "while offline nothing is tried");
     assert.equal(quiet.calls.length, 0);
-    assert.equal(setOnline(true, new Date(NOW.getTime() + 30 * 60_000)), 30, "back after 30 minutes");
-    assert.deepEqual(await publishStep(log, credentialsFromEnv(ENV), fakeHttp().http, NOW), [`${v.id}: uploaded to YouTube`]);
+    assert.equal(setOnline(true, new Date(POST.getTime() + 30 * 60_000)), 30, "back after 30 minutes");
+    assert.deepEqual(await publishStep(log, credentialsFromEnv(ENV), fakeHttp().http, POST), [`${v.id}: uploaded to YouTube`]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -334,19 +337,20 @@ test("Battle Atlas ready folder: a finished video goes to review for the platfor
     const ready = join(content, "ready");
     mkdirSync(ready, { recursive: true });
     const old = new Date(NOW.getTime() - 10 * 60_000);
-    for (const [name, header] of [["Facebook_Ansi4_MY", "Post: 2026-12-05 21:30\nPlatform: facebook"], ["TikTok_Ansi3_EN", "Platform: tiktok"], ["Ansi long", "Platform: youtube, youtube_my\nPost: 2026-12-06 23:00\nTitle: The Siege of Ansi"], ["nowhere", ""]] as const) {
+    for (const [name, header] of [["Facebook_Ansi4_MY", "Post: 2026-12-05 21:30\nPlatform: facebook"], ["TikTok_Ansi3_EN", "Platform: tiktok"], ["Ansi long", "Platform: youtube\nPost: 2026-12-06 23:00\nTitle: The Siege of Ansi"], ["nowhere", ""]] as const) {
       writeFileSync(join(ready, `${name}.mp4`), Buffer.alloc(300, 1));
       utimesSync(join(ready, `${name}.mp4`), old, old);
-      writeFileSync(join(ready, `${name}.txt`), `${header}\n${name} caption #history`);
+      // D-104: the Facebook file is the Burmese one, with a Burmese caption
+      writeFileSync(join(ready, `${name}.txt`), `${header}\n${name.includes("MY") ? "အန်ဆီ ခံတပ် အပိုင်း ၄" : `${name} caption`} #history`);
     }
     writeFileSync(join(ready, "Ansi long.jpg"), Buffer.from([0xff, 0xd8, 0xff]));
     const ids = readyIntake(data, "battle-atlas", NOW);
-    assert.equal(ids.length, 4);
+    assert.equal(ids.length, 3);
     const views = reviewViews(data, NOW);
     const at = (rid: string) => views.filter((v) => v.requestId === rid).map((v) => `${v.platform}@${v.publishAt}`).sort();
     assert.deepEqual(at("ext-facebook-ansi4-my"), ["facebook@2026-12-05T21:30"], "tonight");
     assert.deepEqual(at("ext-tiktok-ansi3-en"), ["tiktok@2026-12-06T09:00"], "no Post line: the daily TikTok time");
-    assert.deepEqual(at("ext-ansi-long"), ["youtube@2026-12-06T23:00", "youtube_my@2026-12-06T23:00"]);
+    assert.deepEqual(at("ext-ansi-long"), ["youtube@2026-12-06T23:00"]);
     assert.match(readFileSync(join(data, "notify.jsonl"), "utf8"), /Platform: facebook/, "no platform: the owner is asked");
     const yt = views.find((v) => v.requestId === "ext-ansi-long" && v.platform === "youtube")!;
     assert.equal(yt.caption, "Ansi long caption #history");

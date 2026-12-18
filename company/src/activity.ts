@@ -35,6 +35,10 @@ export function setBusy(key: string, text: string, short = text, now = new Date(
 export function clearBusy(key: string): void {
   busy.delete(key);
 }
+// What the office itself is doing right now, by key (the 3D office shows it per agent).
+export function busyNow(): { key: string; text: string; since: string }[] {
+  return [...busy.entries()].map(([key, v]) => ({ key, text: v.text, since: v.since }));
+}
 
 function file(dataDir: string): string {
   return join(dataDir, "activity.json");
@@ -104,7 +108,12 @@ export function writeActivity(dataDir: string, now = new Date()): Activity {
   const a = collectActivity(dataDir, now);
   mkdirSync(dataDir, { recursive: true });
   writeFileSync(`${file(dataDir)}.part`, `${JSON.stringify(a)}\n`, "utf8");
-  renameSync(`${file(dataDir)}.part`, file(dataDir));
+  try {
+    renameSync(`${file(dataDir)}.part`, file(dataDir));
+  } catch (error) {
+    // OneDrive or an antivirus can hold the file for a moment: the next beat (15 s) writes it again
+    if ((error as { code?: string }).code !== "EPERM" && (error as { code?: string }).code !== "EBUSY") throw error;
+  }
   return a;
 }
 

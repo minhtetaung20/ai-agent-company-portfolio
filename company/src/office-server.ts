@@ -1,5 +1,17 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { createReadStream, existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { logTalk, recentTalk, talkText } from "./conversation.ts";
+import { ANALYSIS_CHANNELS, analysisDue, latestAdviceLine, runAnalysis } from "./analysis-desk.ts";
+import { checkCredits, elevenLabsAccount, recordSpend, type AccountFetch } from "./provider-credits.ts";
+import { DECISION_VERSION, readAutopilot, readAutopilotState } from "./aia-autopilot-settings.ts";
+import { apiSpentThisMonth, autopilotLine, decideWeek, markResult24h, markWeekly, results24hDue, voiceAllowed, voiceBudget, weekDue, weeklyReport as autopilotReport } from "./aia-autopilot.ts";
+import { agreedNote, askMessage, understand, videoChange, type UnderstandKind } from "./aia-understand.ts";
+import { dayBeforeList } from "./post-schedule.ts";
+import { commentRun, commentsDue, commentSummary } from "./comment-replies.ts";
+import { clipIdeas, weeklyTrends } from "./youtube-insights.ts";
+import { battleReminderDue, briefDue, markPlanLog, monthOf, morningBrief, myanmarTime, planCardDue, planFor, planText } from "./content-plan.ts";
+import { officeLive, studioVideoFile } from "./office-live.ts";
+import { sendTestVideo, isTestJob, markVoiced, testVoiceItems, charactersThisMonth, RENDER_WAIT_MS, studioLines, elevenHttp, fail as studioFail, jobState, jobs as studioJobs, markRemake, newJobs, readStudioSettings, planVoiceWarning, remakeNote, remakesDue, renderData, saveStudioVideo, studioPage, studioRows, validJobId, voiceHolds, voiceJob, workDir, loadPlan, scriptCharacters } from "./aia-studio.ts";
+import { appendFileSync, createReadStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -27,7 +39,7 @@ import {
   recordExternalSpend,
   recordProviderConstraint,
 } from "./ledger.ts";
-import { ANTHROPIC_MODEL } from "./anthropic-text.ts";
+import { ANTHROPIC_MODEL, platformTransport } from "./anthropic-text.ts";
 import {
   channelRemainingCents,
   currentTextQuote,
@@ -93,13 +105,13 @@ import { renderScriptList, renderScriptPackage, scriptPaths } from "./script-pag
 import { renderTodayPage, todaySummary, type TodaySummary } from "./today.ts";
 import { readStoryboard, renderStoryboardPage, renderStudioList, studioPaths, type MapStatus } from "./video-studio.ts";
 import { placeFrom, weatherWatcher, type WeatherFetch } from "./weather.ts";
-import { notifyState, notifyWatcher, queueNotice, type NotifyFetch } from "./notify.ts";
+import { notifyState, notifyWatcher, queueNotice, readNotifySettings, type NotifyFetch } from "./notify.ts";
 import { makeBot, phoneReviewLoop, type Bot } from "./phone-review.ts";
 import { credentialsFromEnv, platformHttp, publishLoop, publishSetupLines, publishStatus, readPublishSettings } from "./publish.ts";
 import { clearBusy, setBusy, statusText, writeActivity } from "./activity.ts";
-import { makeAiAtlasPlan, takePlanRequest } from "./ai-atlas-planner.ts";
+import { makeAiAtlasPlan, takePlanRequest, planRows } from "./ai-atlas-planner.ts";
 import { allReadyIntake } from "./ai-atlas.ts";
-import { probeOnline, setOnline, type Probe } from "./net.ts";
+import { netState, probeOnline, setOnline, type Probe } from "./net.ts";
 import { spawn } from "node:child_process";
 import type { Channel } from "./channels.ts";
 import { insightsLine } from "./insights.ts";
@@ -121,7 +133,7 @@ import { AnalyticsError, analyticsDue, analyze, parseRetention, parseRetentionCs
 import { renderAnalyticsPage } from "./analytics-page.ts";
 import { InboxError, addComments, decideReply, inboxItems } from "./inbox.ts";
 import { renderInboxPage } from "./inbox-page.ts";
-import { BADGE_SCRIPT, BRAND_SCRIPT, DRAFT_SCRIPT, MapSpecError, PREVIEW_BODY_LIMIT, RENDER_BODY_LIMIT, RENDER_SCRIPT, THUMB_BODY_LIMIT, saveThumbnail, assetFile, draftInfo, recordRenderStatus, listRenders, mapPaths, readMapSpec, renderDraftPage, renderMapPage, saveDraft, savePreview, saveRender, type DraftBoard } from "./map-render.ts";
+import { AIA_SCRIPT, BADGE_SCRIPT, BRAND_SCRIPT, DRAFT_SCRIPT, MapSpecError, PREVIEW_BODY_LIMIT, RENDER_BODY_LIMIT, RENDER_SCRIPT, THUMB_BODY_LIMIT, saveThumbnail, assetFile, draftInfo, recordRenderStatus, listRenders, mapPaths, readMapSpec, renderDraftPage, renderMapPage, saveDraft, savePreview, saveRender, type DraftBoard } from "./map-render.ts";
 import { talkToChief, type ChiefTurn } from "./chief.ts";
 import { renderChiefPage } from "./chief-page.ts";
 import { MoneyError, addMoney, moneySummary, renderMoneyPage, type MoneySummary } from "./money.ts";
@@ -405,7 +417,14 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
   const askChief = async (message: string, at: Date): Promise<ChiefTurn> => {
     const key = liveKey(env);
     if (key === undefined) return { ok: false, reason: "off", results: [], held: [] };
-    return talkToChief({ eventLog: filePath, message, context: companyContext(), today: ownerToday(at), now, live: true, apiKey: key, holdActions: true });
+    // the phone chat as the owner saw it (D-083): the bot's cards and notices and the owner's words
+    const history = talkText(recentTalk(dirname(filePath), 30).slice(0, -1));
+    setBusy("chief", "🧑‍💼 Chief က မင်းရဲ့ စာကို ဖတ်နေတယ်", "The Chief is reading your message");
+    try {
+      return await talkToChief({ eventLog: filePath, message, context: companyContext(true), today: ownerToday(at), now, live: true, apiKey: key, holdActions: true, history });
+    } finally {
+      clearBusy("chief");
+    }
   };
   // Auto-upload (D-080, D-081): approved videos, scheduled, deleted again on Undo; TikTok as inbox drafts.
   const creds = credentialsFromEnv(env);
@@ -420,25 +439,299 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
   const publisher = publishLoop(filePath, creds, now);
   const phoneStatus = (): string => statusText(dirname(filePath), publishSetupLines(dirname(filePath), creds, now()), now());
   // AI Atlas Myanmar planner (D-082): reads the Page's past videos, proposes the next one, Approve on the phone.
-  const aiAtlasPlan = async (bot: Bot, note?: string): Promise<{ ok: boolean; reason: string }> => {
+  // D-093: the owner sees each studio step at once on the phone (not through the 5-minute notice queue)
+  const progressSent = new Set<string>();
+  const studioProgress = async (key: string, text: string): Promise<boolean> => {
+    if (progressSent.has(key)) return true;
+    if (env.CAPY_NOTIFY_TOKEN === undefined || options.notifyFetch === undefined) return false;
+    const chatId = readNotifySettings(dirname(filePath))?.chatId ?? "";
+    if (chatId === "") return false;
+    progressSent.add(key);
+    try {
+      const bot = makeBot(env.CAPY_NOTIFY_TOKEN, options.notifyFetch, (t) => logTalk(dirname(filePath), "bot", t, now()));
+      await bot("sendMessage", { chat_id: chatId, text });
+      return true;
+    } catch (error) {
+      progressSent.delete(key);
+      recordError(filePath, "studio progress", error, now());
+      return false;
+    }
+  };
+  const aiAtlasPlan = async (bot: Bot, note?: string, auto = false): Promise<{ ok: boolean; reason: string }> => {
     const key = liveKey(env);
     if (key === undefined) return { ok: false, reason: "the Claude API key is not set" };
     const settings = readPublishSettings(dirname(filePath));
     setBusy("aiatlas-plan", "🧭 AI Atlas နောက် video ကို စီစဉ်နေတယ်", "Planning the next AI Atlas video");
     try {
-      return await makeAiAtlasPlan(filePath, { apiKey: key, pageId: settings.facebook.aiAtlasPageId, pageToken: creds.facebookAiAtlas?.pageToken ?? "", http: platformHttp(), bot, ...(note ? { note } : {}), now: now() });
+      // the Analysis Desk's newest advice goes with the owner's wish (D-084)
+      const advice = latestAdviceLine(dirname(filePath), "ai-atlas");
+      const wish = [note ?? "", advice ? `Latest analysis (use it unless the owner's wish says otherwise): ${advice}` : ""].filter(Boolean).join("\n");
+      return await makeAiAtlasPlan(filePath, { apiKey: key, pageId: settings.facebook.aiAtlasPageId, pageToken: creds.facebookAiAtlas?.pageToken ?? "", http: platformHttp(), bot, ...(wish ? { note: wish } : {}), now: now(), ...(auto ? { auto } : {}), voiceWarning: (planFile) => planVoiceWarning(dirname(filePath), planFile, now()) });
     } finally {
       clearBusy("aiatlas-plan");
     }
   };
-  const phoneReview = phoneReviewLoop(filePath, env.CAPY_NOTIFY_TOKEN, options.notifyFetch, now, { ...(liveKey(env) !== undefined ? { apiKey: liveKey(env)! } : {}), askChief, status: phoneStatus, aiAtlasPlan });
+  // Analysis Desk (D-084): studies a channel's numbers and the owner's decisions, then advises what/when/how long.
+  const analysis = async (bot: Bot, channel: "ai-atlas" | "battle-atlas", note?: string): Promise<{ ok: boolean; reason: string }> => {
+    const key = liveKey(env);
+    if (key === undefined) return { ok: false, reason: "the Claude API key is not set" };
+    const settings = readPublishSettings(dirname(filePath));
+    const pageId = channel === "ai-atlas" ? settings.facebook.aiAtlasPageId : settings.facebook.pageId;
+    const pageToken = (channel === "ai-atlas" ? creds.facebookAiAtlas : creds.facebook)?.pageToken ?? "";
+    setBusy(`analysis-${channel}`, `📊 ${channel} analysis လုပ်နေတယ်`, `Analysing ${channel}`);
+    try {
+      return await runAnalysis(filePath, channel, { apiKey: key, pageId, pageToken, http: platformHttp(), bot, ...(note ? { note } : {}), now: now() });
+    } finally {
+      clearBusy(`analysis-${channel}`);
+    }
+  };
+  // ElevenLabs' own balance (read only), for the credit guard and the AI Atlas autopilot (D-103)
+  const elevenAccountFetch: AccountFetch = async (u, init) => {
+    const r = await elevenHttp()(u, { method: "GET", headers: init.headers, ...(init.signal ? { signal: init.signal } : {}) });
+    return { ok: r.ok, status: r.status, json: async () => JSON.parse(await r.text()) as unknown };
+  };
+  // D-103: "this is what I understood" before a rejected AI Atlas plan or video is changed (only ✅ spends anything)
+  const understandChange = async (bot: Bot, input: { kind: UnderstandKind; target: string; words: string }): Promise<void> => {
+    const dataDir = dirname(filePath);
+    const chatId = readNotifySettings(dataDir)?.chatId ?? "";
+    if (chatId === "") return;
+    let topic = input.target;
+    let context = "";
+    if (input.kind === "plan") {
+      const p = planRows(dataDir).find((r) => r.type === "plan" && r.key === input.target);
+      if (p?.type === "plan") {
+        topic = p.topic;
+        const plan = loadPlan(dataDir, p.file);
+        context = plan ? JSON.stringify(plan) : p.topic;
+      }
+    } else {
+      const job = studioJobs(dataDir).find((j) => `aia-${j.id}` === input.target);
+      if (job !== undefined) {
+        topic = job.topic;
+        const plan = loadPlan(dataDir, job.planFile);
+        context = plan ? JSON.stringify(plan) : job.topic;
+      }
+    }
+    const ask = await understand(dataDir, { kind: input.kind, target: input.target, topic, words: input.words, context }, { apiKey: liveKey(env) ?? "", transport: platformTransport(), now: now() });
+    const message = askMessage(ask);
+    await bot("sendMessage", { chat_id: chatId, text: message.text, ...(message.reply_markup ? { reply_markup: message.reply_markup } : {}) });
+  };
+  const phoneReview = phoneReviewLoop(filePath, env.CAPY_NOTIFY_TOKEN, options.notifyFetch, now, { ...(liveKey(env) !== undefined ? { apiKey: liveKey(env)! } : {}), askChief, status: phoneStatus, aiAtlasPlan, analysis, understand: understandChange });
+  // weekly analysis: Monday from 12:00 Japan time, each channel once (only with the key, the phone and internet)
+  const analysisTimer = setInterval(() => {
+    if (env.CAPY_NOTIFY_TOKEN === undefined || options.notifyFetch === undefined || liveKey(env) === undefined || !netState().online) return;
+    const due = ANALYSIS_CHANNELS.find((c) => analysisDue(dirname(filePath), c, now()));
+    if (due === undefined) return;
+    const bot = makeBot(env.CAPY_NOTIFY_TOKEN, options.notifyFetch, (text) => logTalk(dirname(filePath), "bot", text, now()));
+    void analysis(bot, due).then((r) => { if (!r.ok) recordError(filePath, `analysis ${due}`, new Error(r.reason), now()); }).catch((error: unknown) => recordError(filePath, `analysis ${due}`, error, now()));
+  }, 15 * 60_000);
+  analysisTimer.unref();
+  // AI Atlas studio (D-085): approved plans become videos: voice (ElevenLabs), then a drawing window.
+  let studioBusy = false;
+  let lastAutopilotTry = 0;
+  const studioTick = async (): Promise<void> => {
+    if (studioBusy) return;
+    studioBusy = true;
+    const dataDir = dirname(filePath);
+    try {
+      newJobs(dataDir, now());
+      // a drawing window that never sent its video (closed, crashed): say so once
+      for (const j of studioJobs(dataDir)) {
+        const mine = studioRows(dataDir).filter((r) => "id" in r && r.id === j.id);
+        const last = mine.at(-1);
+        if (last?.type === "opened" && now().getTime() - Date.parse(last.time) >= RENDER_WAIT_MS) {
+          studioFail(dataDir, j.id, "render", "the drawing window did not finish in 40 minutes", now());
+          queueNotice(dataDir, "review_blocked", `studio-fail:${j.id}`, `🚫 AI Atlas video "${j.topic}" ကို ၄၀ မိနစ်အတွင်း မထုတ်နိုင်ခဲ့ပါ (window ပိတ်သွားတာ ဖြစ်နိုင်)။ Chief ကို "ပြန်ထုတ်" လို့ ပြောပါ။`, now());
+        }
+      }
+      const rows = studioRows(dataDir);
+      const open = studioJobs(dataDir).map((j) => ({ j, state: jobState(rows, j.id, now()) })).filter((x) => x.state !== "done" && x.state !== "failed");
+      // D-103: with the autopilot on, nothing is voiced before this week's decision (made further down this tick)
+      const waitForDecision = readAutopilot(dataDir).enabled && readAutopilotState(dataDir).decision?.v !== DECISION_VERSION;
+      const voicing = waitForDecision ? undefined : open.find((x) => x.state === "voice");
+      if (voicing !== undefined && isTestJob(dataDir, voicing.j.id)) {
+        // test run (D-087): the free Windows voice, no credits
+        if (process.platform !== "win32") studioFail(dataDir, voicing.j.id, "voice", "the Windows voice only runs on Windows", now());
+        else {
+          const items = testVoiceItems(dataDir, voicing.j.id);
+          const list = join(workDir(dataDir, voicing.j.id), "test-voice.json");
+          writeFileSync(list, JSON.stringify(items), "utf8");
+          setBusy(`aia-${voicing.j.id}`, "🧪 Test အသံ ထုတ်နေတယ်", "Making the test voice");
+          const code = await new Promise<number>((resolve) => {
+            const child = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(REPO_ROOT, "scripts", "tts-windows.ps1"), "-List", list], { windowsHide: true, stdio: "ignore" });
+            child.on("error", () => resolve(-1));
+            child.on("close", (c) => resolve(c ?? -1));
+          });
+          clearBusy(`aia-${voicing.j.id}`);
+          if (code === 0 && items.length > 0 && items.every((i) => existsSync(i.file))) markVoiced(dataDir, voicing.j.id, items.length, 0, now());
+          else studioFail(dataDir, voicing.j.id, "voice", `the Windows voice failed (${code})`, now());
+        }
+      } else if (voicing !== undefined) {
+        const settings = readStudioSettings(dataDir);
+        const key = env.CAPY_ELEVEN_KEY;
+        // D-096: the limits are checked BEFORE the owner is told the voice is being made; a job that has to wait
+        // says why at once (once a day) and nothing is called
+        const holds = voiceHolds(dataDir, scriptCharacters(loadPlan(dataDir, voicing.j.planFile)), now());
+        if (settings === null || key === undefined || key.length < 20) {
+          queueNotice(dataDir, "review_blocked", `studio-nokey:${voicing.j.id}`, `🎙 AI Atlas video "${voicing.j.topic}" ကို ထုတ်ဖို့ အသံ (ElevenLabs) ချိတ်ရသေးတယ်: setup-elevenlabs.cmd ကို တစ်ခါ run ပေးပါ။`, now());
+        } else if (holds.length > 0) {
+          const hkey = `studio-hold:${voicing.j.id}:${ownerToday(now())}:${holds.map((h) => h.kind).join(",")}`;
+          const text = `⏸ "${voicing.j.topic}" — အသံ မထုတ်သေးပါ၊ credit မသုံးပါ:\n${holds.map((h) => `• ${h.text}`).join("\n")}`;
+          if (!(await studioProgress(hkey, text))) queueNotice(dataDir, "review_blocked", hkey, text, now());
+        } else if (netState().online) {
+          await studioProgress(`step:voice:${voicing.j.id}`, `🎙 (၁/၃) "${voicing.j.topic}" — script စစ်ပြီး အောင်တယ်။ Yan အသံ ထုတ်နေပါတယ် (၁ မိနစ်လောက်)...`);
+          setBusy(`aia-${voicing.j.id}`, "🎙 AI Atlas အသံ ထုတ်နေတယ်", "Making the AI Atlas voice");
+          // the content plan sets the daily limit and AI Atlas's share of the month (D-086)
+          const plan = planFor(dataDir, monthOf(now()));
+          // the credit guard (D-079) with ElevenLabs' own balance: keeps the Battle Atlas reserve whatever else used credits
+          const guard = async (characters: number): Promise<{ ok: boolean; reason: string }> => {
+            const account = await elevenLabsAccount(key, elevenAccountFetch);
+            // D-103: with the autopilot on, the live balance decides: Battle Atlas's share is kept, AI Atlas uses the rest
+            if (readAutopilot(dataDir).enabled) {
+              if (account === undefined) return { ok: false, reason: "ElevenLabs balance ကို ဖတ်မရလို့ credit မသုံးပါ" };
+              return voiceAllowed(voiceBudget(dataDir, account, now()), characters);
+            }
+            const check = checkCredits(dataDir, "elevenlabs", `AI Atlas ${voicing.j.id}`, characters, account?.left, now());
+            // and the content plan's reserve for the Battle Atlas long videos still to make this month (about 30,000 each)
+            const reserve = Math.max(0, plan.battleAtlas.longVideos - plan.battleAtlas.done) * 30_000;
+            if (check.ok && account !== undefined && account.left - characters < reserve) return { ok: false, reason: `only ${account.left} characters left; ${reserve} are kept for Battle Atlas` };
+            return check;
+          };
+          const r = await voiceJob(dataDir, voicing.j.id, { apiKey: key, settings: { ...settings, dailyCharacters: plan.elevenlabs.dailyCharacters }, http: elevenHttp(), now: now(), monthlyCharacters: plan.elevenlabs.aiAtlasCharacters, guard });
+          if (r.ok) {
+            const voiced = studioRows(dataDir).filter((x) => x.type === "voiced" && x.id === voicing.j.id).at(-1);
+            if (voiced?.type === "voiced") recordSpend(dataDir, "elevenlabs", `AI Atlas ${voicing.j.id}`, voiced.characters, voiced.characters, now());
+          }
+          clearBusy(`aia-${voicing.j.id}`);
+          if (!r.ok && r.reason === "month") queueNotice(dataDir, "review_blocked", `studio-month:${voicing.j.id}:${monthOf(now())}`, `🎙 ဒီလ AI Atlas အတွက် ElevenLabs share (${plan.elevenlabs.aiAtlasCharacters} စာလုံး) ပြည့်ပါပြီ။ ကျန်တာကို Battle Atlas အတွက် ချန်ထားလို့ "${voicing.j.topic}" ကို မထုတ်သေးပါ။ ထပ်သုံးချင်ရင် Chief ကို ပြောပါ။`, now());
+          if (!r.ok && r.reason === "wait") queueNotice(dataDir, "review_blocked", `studio-limit:${voicing.j.id}:${ownerToday(now())}`, `🎙 ဒီနေ့ ElevenLabs limit (${plan.elevenlabs.dailyCharacters} စာလုံး) ပြည့်လို့ "${voicing.j.topic}" ကို မနက်ဖြန် ဆက်ထုတ်ပါမယ်။`, now());
+          else if (!r.ok && jobState(studioRows(dataDir), voicing.j.id, now()) === "failed") queueNotice(dataDir, "review_blocked", `studio-voice:${voicing.j.id}`, `🚫 AI Atlas အသံ မထုတ်နိုင်ပါ: ${r.reason}`, now());
+        }
+      }
+      const toDraw = open.find((x) => x.state === "render");
+      if (toDraw !== undefined && !open.some((x) => x.state === "rendering") && process.platform === "win32") {
+        const edge = [join(process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)", "Microsoft", "Edge", "Application", "msedge.exe"), join(process.env.ProgramFiles ?? "C:\\Program Files", "Microsoft", "Edge", "Application", "msedge.exe")].find((p) => existsSync(p));
+        if (edge === undefined) studioFail(dataDir, toDraw.j.id, "render", "Microsoft Edge was not found", now());
+        else {
+          appendFileSync(join(dataDir, "aia-studio.jsonl"), `${JSON.stringify({ type: "opened", id: toDraw.j.id, time: now().toISOString() })}\n`, "utf8");
+          if (!isTestJob(dataDir, toDraw.j.id)) await studioProgress(`step:render:${toDraw.j.id}`, `🎬 (၂/၃) "${toDraw.j.topic}" — video ဆွဲနေပါတယ် (၂–၃ မိနစ်)။ Laptop မှာ Edge window ပွင့်နေရင် မပိတ်ပါနဲ့။`);
+          const profile = join(process.env.LOCALAPPDATA ?? dataDir, "AIAgentsCompany", "edge-draw");
+          mkdirSync(profile, { recursive: true });
+          const child = spawn(edge, [`--app=${origin}/aia/${toDraw.j.id}/render?auto=1`, `--user-data-dir=${profile}`, "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "--no-first-run"], { detached: true, stdio: "ignore", windowsHide: false });
+          child.on("error", (error) => recordError(filePath, "aia studio window", error, now()));
+          child.unref();
+        }
+      }
+      // the content plan (D-086): morning brief 09:00, the AI Atlas plan card the day before (12:00), Battle Atlas reminders
+      if (env.CAPY_NOTIFY_TOKEN !== undefined && options.notifyFetch !== undefined && netState().online) {
+        const chatId = readNotifySettings(dataDir)?.chatId ?? "";
+        const bot = makeBot(env.CAPY_NOTIFY_TOKEN, options.notifyFetch, (text) => logTalk(dataDir, "bot", text, now()));
+        const briefDate = briefDue(dataDir, now());
+        if (briefDate !== undefined && chatId !== "") {
+          markPlanLog(dataDir, { type: "brief", date: briefDate, time: now().toISOString() });
+          const views = reviewViews(dataDir, now());
+          const waiting = views.filter((v) => v.status === "waiting").length;
+          const queued = views.filter((v) => v.status === "waiting" || v.status === "approved").map((v) => v.publishAt);
+          await bot("sendMessage", { chat_id: chatId, text: morningBrief(dataDir, now(), { aiAtlasCharacters: charactersThisMonth(dataDir, now()) }, waiting, queued) });
+        }
+        const reminder = battleReminderDue(dataDir, now());
+        if (reminder !== undefined && chatId !== "") {
+          markPlanLog(dataDir, { type: "reminder", key: reminder.key, time: now().toISOString() });
+          await bot("sendMessage", { chat_id: chatId, text: reminder.text });
+        }
+        // D-103: the AI Atlas autopilot — the week's decision from the real balance, with the weekly report
+        const auto = readAutopilot(dataDir);
+        if (weekDue(dataDir, now()) && chatId !== "" && now().getTime() - lastAutopilotTry > 30 * 60_000) {
+          lastAutopilotTry = now().getTime();
+          const account = env.CAPY_ELEVEN_KEY ? await elevenLabsAccount(env.CAPY_ELEVEN_KEY, elevenAccountFetch) : undefined;
+          if (account === undefined) queueNotice(dataDir, "review_blocked", `autopilot-balance:${ownerToday(now())}`, "🧭 AI Atlas: ElevenLabs balance ကို ဖတ်မရလို့ ဒီအပတ် အစီအစဉ် မချရသေးပါ (credit မသုံးပါ)။ ElevenLabs key ကို စစ်ပါ (setup-elevenlabs.cmd)။", now());
+          else {
+            const budget = voiceBudget(dataDir, account, now());
+            const decision = decideWeek(dataDir, budget, now());
+            markWeekly(dataDir, now());
+            await bot("sendMessage", { chat_id: chatId, text: autopilotReport(dataDir, budget, decision, now()) });
+          }
+        }
+        // D-104: answer the day's new YouTube and Facebook comments (TikTok has no way for apps)
+        if (commentsDue(dataDir, now()) && liveKey(env) !== undefined && chatId !== "") {
+          const run = await commentRun(dataDir, { creds, settings: readPublishSettings(dataDir), apiKey: liveKey(env)!, http: platformHttp(), transport: platformTransport(), now: now() });
+          const summary = commentSummary(run);
+          if (summary !== undefined) await bot("sendMessage", { chat_id: chatId, text: summary });
+        }
+        // D-104: clip ideas from YouTube retention (daily) and the week's YouTube trends (Mondays); free
+        if (chatId !== "") {
+          try {
+            for (const text of await clipIdeas(dataDir, creds, platformHttp(), now())) await bot("sendMessage", { chat_id: chatId, text });
+            const trends = await weeklyTrends(dataDir, creds, platformHttp(), now());
+            if (trends !== undefined) await bot("sendMessage", { chat_id: chatId, text: trends });
+          } catch (error) {
+            recordError(filePath, "youtube ideas", error, now());
+          }
+        }
+        // D-104: tomorrow's approved posts, with ⏸ for each
+        const list = chatId !== "" ? dayBeforeList(dataDir, now()) : undefined;
+        if (list !== undefined) await bot("sendMessage", { chat_id: chatId, text: list.text, ...(list.reply_markup ? { reply_markup: list.reply_markup } : {}) });
+        for (const result of chatId !== "" ? results24hDue(dataDir, now()) : []) {
+          markResult24h(dataDir, result.key);
+          await bot("sendMessage", { chat_id: chatId, text: result.text });
+        }
+        const slot = planCardDue(dataDir, now());
+        if (slot !== undefined && liveKey(env) !== undefined) {
+          markPlanLog(dataDir, { type: "asked", slot, time: now().toISOString() });
+          // D-103: before a title is chosen, the credits and the API money must still cover the video
+          let hold: string | undefined;
+          if (auto.enabled) {
+            const account = env.CAPY_ELEVEN_KEY ? await elevenLabsAccount(env.CAPY_ELEVEN_KEY, elevenAccountFetch) : undefined;
+            if (account === undefined) hold = "ElevenLabs balance ကို ဖတ်မရလို့";
+            else {
+              const budget = voiceBudget(dataDir, account, now());
+              if (budget.aiAtlasCan < budget.expected) hold = `ElevenLabs မလောက်လို့ (Battle Atlas အတွက် ${budget.battleReserve.toLocaleString("en-US")} ချန်ပြီး AI Atlas သုံးလို့ရ ${budget.aiAtlasCan.toLocaleString("en-US")}၊ video တစ်ခု ~${budget.expected.toLocaleString("en-US")} လို)`;
+            }
+            if (hold === undefined && apiSpentThisMonth(dataDir, now()) + 0.15 > auto.apiMonthlyUsd) hold = `ဒီလ AI Atlas API ပိုက်ဆံ ($${auto.apiMonthlyUsd}) ကုန်လို့`;
+          }
+          if (hold !== undefined) {
+            if (chatId !== "") await bot("sendMessage", { chat_id: chatId, text: `⏸ ${slot.slice(0, 10)} AI Atlas video မထုတ်ပါ — ${hold}။ Credit မသုံးပါ။` });
+          } else {
+            const r = await aiAtlasPlan(bot, `This video posts on ${slot.replace("T", " ")} Japan time (${myanmarTime(slot.slice(11))} Myanmar), as the content plan says. Choose a topic not made before, from what the numbers show works on Facebook and TikTok.`);
+            if (!r.ok) recordError(filePath, "aia plan card", new Error(r.reason), now());
+          }
+        }
+      }
+      // a Reject with the owner's words on a video: the planner rewrites the script (checked) and the studio makes the
+      // video again at once; the owner gets the new video as review cards, not a plan to approve (D-093)
+      if (env.CAPY_NOTIFY_TOKEN !== undefined && options.notifyFetch !== undefined && netState().online) {
+        // D-103: first "this is what I understood" (✅ / ✏️); the remake starts only after ✅
+        const bot = makeBot(env.CAPY_NOTIFY_TOKEN, options.notifyFetch, (text) => logTalk(dataDir, "bot", text, now()));
+        let remade = false;
+        for (const item of remakesDue(dataDir, now())) {
+          const change = videoChange(dataDir, item.requestId);
+          if (change.state === "none") {
+            // a Reject from before D-103 that never got a remake is not brought up again
+            if (now().getTime() - Date.parse(item.rejectedAt) < 48 * 3600_000) await understandChange(bot, { kind: "video", target: item.requestId, words: item.feedback });
+            continue;
+          }
+          if (change.state === "waiting" || remade) continue;
+          remade = true;
+          markRemake(dataDir, item.requestId, item.reviewId, now());
+          const r = await aiAtlasPlan(bot, remakeNote(dataDir, { ...item, feedback: agreedNote(change.ask) }), true);
+          if (!r.ok) recordError(filePath, "aia remake", new Error(r.reason), now());
+        }
+      }
+    } catch (error) {
+      recordError(filePath, "aia studio", error, now());
+    } finally {
+      studioBusy = false;
+    }
+  };
+  const studioTimer = setInterval(() => void studioTick(), 60_000);
+  studioTimer.unref();
   // ...or a request file dropped by Claude or the owner: data/ai-atlas-plan-request.json
   const planTimer = setInterval(() => {
     if (env.CAPY_NOTIFY_TOKEN === undefined || options.notifyFetch === undefined) return;
     const request = takePlanRequest(dirname(filePath));
     if (request === undefined) return;
     const bot = makeBot(env.CAPY_NOTIFY_TOKEN, options.notifyFetch);
-    void aiAtlasPlan(bot, request.note).then((r) => { if (!r.ok) recordError(filePath, "ai atlas plan", new Error(r.reason), now()); }).catch((error: unknown) => recordError(filePath, "ai atlas plan", error, now()));
+    void aiAtlasPlan(bot, request.note, request.auto === true).then((r) => { if (!r.ok) recordError(filePath, "ai atlas plan", new Error(r.reason), now()); }).catch((error: unknown) => recordError(filePath, "ai atlas plan", error, now()));
   }, 60_000);
   planTimer.unref();
   // Internet watch (D-081): every minute; when it comes back after a while, the waiting uploads start at once.
@@ -464,14 +757,13 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
   beat();
   const beatTimer = setInterval(beat, 15_000);
   beatTimer.unref();
+  // Not through exclusive(): a long job holding that queue kept the intake from ever running (2026-12-07).
   const intake = (): void => {
-    void exclusive(() => {
-      try {
-        allReadyIntake(dirname(filePath), now());
-      } catch (error) {
-        recordError(filePath, "ai atlas intake", error, now());
-      }
-    });
+    try {
+      allReadyIntake(dirname(filePath), now());
+    } catch (error) {
+      recordError(filePath, "ready intake", error, now());
+    }
   };
   const intakeTimer = setInterval(intake, 5 * 60_000);
   intakeTimer.unref();
@@ -554,6 +846,8 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
       clearInterval(beatTimer);
       clearInterval(intakeTimer);
       clearInterval(planTimer);
+      clearInterval(analysisTimer);
+      clearInterval(studioTimer);
       server.close((error) => {
         if (error !== undefined) {
           reject(error);
@@ -1434,7 +1728,11 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
       return undefined;
     }
   }
-  function companyContext(): string {
+  function planDecisionOf(plans: ReturnType<typeof planRows>, key: string): string {
+    for (const r of plans) if (r.type === "decision" && r.key === key) return r.decision;
+    return "waiting";
+  }
+  function companyContext(full = false): string {
     const desk = deskState();
     const money = moneyState();
     const checks = health();
@@ -1454,10 +1752,35 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
     try {
       const reviews = reviewSummary(dirname(filePath), now());
       lines.push(`Videos waiting for the owner's review: ${reviews.waiting} (overdue ${reviews.overdue.length}).`);
+      const waiting = reviewViews(dirname(filePath), now()).filter((v) => v.status === "waiting").slice(0, 6);
+      if (waiting.length > 0) lines.push(`Waiting review cards (id | channel | platform | posts at, Japan time | caption start): ${waiting.map((v) => `${v.id} | ${v.channel ?? "battle-atlas"} | ${v.platform} | ${v.publishAt}${full ? ` | ${v.caption.slice(0, 160).replace(/\n+/g, " ")}` : ""}`).join(" ;; ")}.`);
+      if (full) {
+        const decided = reviewViews(dirname(filePath), now()).filter((v) => v.status !== "waiting" && v.decision !== undefined).sort((a, b) => (b.decision!.time > a.decision!.time ? 1 : -1)).slice(0, 4);
+        if (decided.length > 0) lines.push(`Recent review decisions: ${decided.map((v) => `${v.id} ${v.status}${v.decision!.reason ? ` ("${v.decision!.reason.slice(0, 120)}")` : ""}`).join(" ;; ")}.`);
+      }
     } catch {
       // the review log is optional
     }
-    return lines.join("\n").slice(0, 3000);
+    if (full) {
+      try {
+        const settings = readPublishSettings(dirname(filePath));
+        lines.push(autopilotLine(dirname(filePath)));
+        lines.push(`Automatic uploads: YouTube ${settings.youtube.enabled ? "on" : "off"}${settings.youtube.audited ? "" : " (YouTube API audit not passed yet: the owner posts YouTube from the phone)"}, Facebook ${settings.facebook.enabled ? "on" : "off"} (the owner switched them off on 2026-12-07 until the company is ready). TikTok: the owner posts. How posting works (D-091): no Private, no schedule; an approved post goes up public at its posting time (approved later, at once; more than 6 h late, not by itself); the laptop must be on and online then; a post the company does not upload gets its caption/title on the phone at the posting time.`);
+      } catch {
+        // optional
+      }
+      const plans = planRows(dirname(filePath));
+      const recent = plans.filter((r): r is Extract<(typeof plans)[number], { type: "plan" }> => r.type === "plan").slice(-3);
+      if (recent.length > 0) lines.push(`AI Atlas plans (key | topic | decision): ${recent.map((p) => `${p.key} | ${p.topic} | ${planDecisionOf(plans, p.key)}`).join(" ;; ")}.`);
+      for (const c of ANALYSIS_CHANNELS) {
+        const line = latestAdviceLine(dirname(filePath), c);
+        lines.push(line || `${c}: no analysis yet.`);
+      }
+      lines.push(studioLines(dirname(filePath), now()));
+      lines.push(planText(dirname(filePath), now(), { aiAtlasCharacters: charactersThisMonth(dirname(filePath), now()) }));
+      lines.push(`Company status: ${statusText(dirname(filePath), [], now()).replace(/\n+/g, " / ").slice(0, 400)}`);
+    }
+    return lines.join("\n").slice(0, full ? 7000 : 3000);
   }
 
   function healthSummary(): { problems: number; checks: number } {
@@ -1515,6 +1838,19 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
     }
     if (request.method === "GET" && (url.pathname === "/app-icon.png" || url.pathname === "/favicon.ico")) {
       send(response, appIcon());
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/office-live.json") {
+      try {
+        send(response, { status: 200, body: JSON.stringify(officeLive(filePath, dirname(filePath), now())), contentType: "application/json; charset=utf-8" });
+      } catch (error) {
+        recordError(filePath, "office live", error, now());
+        send(response, { status: 200, body: "{}", contentType: "application/json; charset=utf-8" });
+      }
+      return;
+    }
+    if (request.method === "GET" && (url.pathname === "/office-interior.js" || url.pathname === "/office-console.js")) {
+      send(response, staticFile(fileURLToPath(new URL(`../public${url.pathname}`, import.meta.url))));
       return;
     }
     if (request.method === "GET" && url.pathname === "/office-scene.js") {
@@ -1903,6 +2239,94 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
       const asset = assetFile(kind, url.pathname.slice(kind.length + 2));
       send(response, asset === undefined ? { status: 404, body: officeMessagePage("That map file was not found.", "missing") } : { status: 200, body: asset.body, contentType: asset.contentType });
       return;
+    }
+    if (request.method === "GET" && url.pathname === "/aia-render.js") {
+      send(response, staticFile(AIA_SCRIPT));
+      return;
+    }
+    // AI Atlas studio (D-085): the drawing window, its voice files, its progress and the finished video
+    const aiaMatch = /^\/aia\/([a-z0-9][a-z0-9-]{0,59})(\/render|\/video|\/status|\/voice\/line-(\d{2})\.json)?$/.exec(url.pathname);
+    if (aiaMatch !== null && validJobId(aiaMatch[1]!)) {
+      const id = aiaMatch[1]!;
+      const dataDir = dirname(filePath);
+      if (request.method === "GET" && aiaMatch[2] === "/video") {
+        const file = studioVideoFile(dataDir, id);
+        if (file === undefined) send(response, { status: 404, body: officeMessagePage("That video was not found.", "missing") });
+        else sendVideo(request, response, file);
+        return;
+      }
+      if (request.method === "GET" && aiaMatch[2] === "/render") {
+        const data = renderData(dataDir, id, issueRenderToken(`aia:${id}`));
+        send(response, data === undefined ? { status: 404, body: officeMessagePage("That AI Atlas video is not known.", "missing") } : { status: 200, body: studioPage(data) });
+        return;
+      }
+      if (request.method === "GET" && aiaMatch[3] !== undefined) {
+        const file = [".mp3", ".wav"].map((ext) => join(workDir(dataDir, id), `line-${aiaMatch[3]}${ext}`)).find((f) => existsSync(f)) ?? "";
+        if (file === "") {
+          send(response, { status: 404, body: officeMessagePage("That voice file was not found.", "missing") });
+          return;
+        }
+        send(response, { status: 200, body: JSON.stringify({ wav: readFileSync(file).toString("base64") }), contentType: "application/json" });
+        return;
+      }
+      if (request.method === "POST" && aiaMatch[2] === "/status") {
+        if (!validOrigin(request.headers.origin, request.headers.referer, origin) || !renderTokenOk(url.searchParams.get("token"), `aia:${id}`)) {
+          request.resume();
+          send(response, { status: 403, body: officeMessagePage(NOT_RECORDED, "error") });
+          return;
+        }
+        const body = await readBody(request, 2048);
+        try {
+          const st = JSON.parse(typeof body === "string" && body !== "too-large" && body !== "invalid" ? body : "{}") as { state?: unknown; message?: unknown };
+          const message = String(st.message ?? "").slice(0, 300);
+          if (st.state === "done") clearBusy(`aia-${id}`);
+          else setBusy(`aia-${id}`, `🎬 AI Atlas video: ${message}`.slice(0, 120), "Making an AI Atlas video");
+          if (st.state === "failed") {
+            studioFail(dataDir, id, "render", message, now());
+            clearBusy(`aia-${id}`);
+            queueNotice(dataDir, "review_blocked", `studio-fail:${id}`, `🚫 AI Atlas video (${id}) မထုတ်နိုင်ခဲ့ပါ: ${message}`, now());
+          }
+          send(response, { status: 204, body: "" });
+        } catch {
+          send(response, { status: 400, body: officeMessagePage(NOT_RECORDED, "error") });
+        }
+        return;
+      }
+      if (request.method === "POST" && aiaMatch[2] === undefined) {
+        const type = request.headers["content-type"];
+        if (!validOrigin(request.headers.origin, request.headers.referer, origin) || typeof type !== "string" || !/^video\/mp4\b/.test(type) || !renderTokenOk(url.searchParams.get("token"), `aia:${id}`)) {
+          request.resume();
+          send(response, { status: 403, body: officeMessagePage(NOT_RECORDED, "error") });
+          return;
+        }
+        const bytes = await readBytes(request, PREVIEW_BODY_LIMIT);
+        if (bytes === "too-large" || bytes === "invalid") {
+          send(response, { status: 413, body: officeMessagePage("That video is too large.", "error") });
+          return;
+        }
+        try {
+          const saved = saveStudioVideo(dataDir, id, bytes, Number(url.searchParams.get("seconds")) || 0, now());
+          clearBusy(`aia-${id}`);
+          if (!isTestJob(dataDir, id) && !/HELD\.mp4$/.test(saved)) {
+            const done = studioRows(dataDir).filter((r) => r.type === "rendered" && r.id === id).at(-1);
+            void studioProgress(`step:checked:${id}`, `🔎 (၃/၃) Company စစ်ပြီး အောင်တယ် (${done?.type === "rendered" ? Math.round(done.seconds) : "?"} စက္ကန့်၊ 1080×1920)။ Review card ၁ မိနစ်အတွင်း ရောက်မယ်။`);
+            intake(); // the cards go out with the next card round (every minute)
+          }
+          // a test video goes straight to the phone, marked TEST (no review card, never posted)
+          if (isTestJob(dataDir, id) && env.CAPY_NOTIFY_TOKEN !== undefined && options.notifyFetch !== undefined) {
+            const chatId = readNotifySettings(dataDir)?.chatId ?? "";
+            const bot = makeBot(env.CAPY_NOTIFY_TOKEN, options.notifyFetch, (text) => logTalk(dataDir, "bot", text, now()));
+            void sendTestVideo(bot, chatId, id, readFileSync(saved)).catch((error: unknown) => {
+              recordError(filePath, "aia test send", error, now());
+              queueNotice(dataDir, "review_blocked", `studio-test-send:${id}`, `🧪 Test video ထုတ်ပြီးပါပြီ၊ ဒါပေမဲ့ Telegram ကို မပို့နိုင်ပါ (${error instanceof Error ? error.message.slice(0, 120) : "error"})။ Laptop ထဲက content/ai-atlas/work/${id}/TEST.mp4 မှာ ကြည့်လို့ရပါတယ်။`, now());
+            });
+          }
+          send(response, { status: 200, contentType: "application/json; charset=utf-8", body: JSON.stringify({ file: saved.slice(saved.indexOf("content")) }) });
+        } catch (error) {
+          send(response, { status: 400, body: officeMessagePage(error instanceof Error ? error.message : NOT_RECORDED, "error") });
+        }
+        return;
+      }
     }
     if (request.method === "GET" && url.pathname === "/draft-cut.js") {
       send(response, staticFile(DRAFT_SCRIPT));

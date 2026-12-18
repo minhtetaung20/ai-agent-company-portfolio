@@ -5,19 +5,21 @@
 // on ✅. Reports and summaries are answered at once.
 //
 // Cost: each message is one to four Claude calls inside the Chief's own daily limit (chief-settings.json,
-// approved at 0.30 USD a day) and the monthly budget. Without the live key the bot says the Chief is not
+// approved at 0.30 USD a day, raised to 1.00 USD on 2026-12-07 for D-083) and the monthly budget. Without the live key the bot says the Chief is not
 // connected yet. Log: data/phone-chief.jsonl (append-only).
 
 import { appendFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 
-import { runAction, type ChiefTurn, type Floor, type HeldAction } from "./chief.ts";
+import { runAction, type ChiefOp, type ChiefTurn, type Floor, type HeldAction } from "./chief.ts";
 import { readJsonLines } from "./jsonl.ts";
 import { msToJst } from "./review.ts";
 
 export type Bot = (method: string, payload: Record<string, unknown> | FormData, signal?: AbortSignal) => Promise<{ ok: boolean; status: number; result: unknown }>;
 export type AskChief = (text: string, now: Date) => Promise<ChiefTurn>;
+// Carries out one operation the Chief asked for (D-083) and returns a short line for the owner ("" = say nothing).
+export type RunOp = (op: ChiefOp) => Promise<string>;
 
 type Card = { type: "chiefcard"; key: string; floor: Floor; action: Record<string, unknown>; messageId: number; time: string };
 type Done = { type: "chiefdone"; key: string; result: "ok" | "no"; outcome: string; time: string };
@@ -56,7 +58,7 @@ export function actionLabel(h: HeldAction): string {
   }
 }
 
-export async function handleChiefText(eventLog: string, bot: Bot, chatId: string, text: string, ask: AskChief, now: Date): Promise<void> {
+export async function handleChiefText(eventLog: string, bot: Bot, chatId: string, text: string, ask: AskChief, now: Date, runOp?: RunOp): Promise<void> {
   const dataDir = dirname(eventLog);
   await bot("sendChatAction", { chat_id: chatId, action: "typing" });
   const turn = await ask(text.slice(0, 2000), now);
@@ -68,7 +70,7 @@ export async function handleChiefText(eventLog: string, bot: Bot, chatId: string
     await bot("sendMessage", { chat_id: chatId, text: "🧑‍💼 Chief ဆီ မရောက်ပါ။ ခဏနေ ပြန်ပို့ကြည့်ပါ။ (Office app → Health မှာ ကြည့်လို့ရပါတယ်)" });
     return;
   }
-  const parts = [`🧑‍💼 ${turn.reply ?? ""}`.trim()];
+  const parts = [`🧑‍💼 ${(turn.reply ?? "").replace(/^\s*(?:🧑‍💼\s*)+/u, "")}`.trim()];
   if (turn.results.length > 0) parts.push("", ...turn.results.slice(0, 5).map((r) => `• ${r.slice(0, 300)}`));
   if (turn.held.length > 0) parts.push("", `အောက်က ${turn.held.length} ခုကို ✅ နှိပ်မှ လုပ်ပါမယ်။`);
   await bot("sendMessage", { chat_id: chatId, text: parts.join("\n").slice(0, 4000) });
@@ -78,6 +80,17 @@ export async function handleChiefText(eventLog: string, bot: Bot, chatId: string
     const messageId = Number((reply.result as { message_id?: unknown } | null)?.message_id);
     if (reply.ok && Number.isInteger(messageId)) write(dataDir, { type: "chiefcard", key, floor: h.floor, action: h.action, messageId, time: now.toISOString() });
   }
+  // the Chief's own operations (D-083) run after its answer is on the screen (a plan takes a minute or two)
+  const done: string[] = [];
+  for (const op of runOp !== undefined ? turn.ops ?? [] : []) {
+    try {
+      const line = await runOp!(op);
+      if (line !== "") done.push(line.slice(0, 600));
+    } catch (error) {
+      done.push(`⚠️ ${error instanceof Error ? error.message.slice(0, 150) : "မလုပ်နိုင်ပါ"}`);
+    }
+  }
+  if (done.length > 0) await bot("sendMessage", { chat_id: chatId, text: done.join("\n").slice(0, 4000) });
 }
 
 // What the owner chose on one card. Returns the answer text and the label left on the card.

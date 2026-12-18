@@ -12,6 +12,7 @@
 //   (held until morning), and dropped after 3 failed tries. Off until the owner sets it up.
 // Append-only log: data/notify.jsonl.
 
+import { logTalk } from "./conversation.ts";
 import { isNetworkError, netState, setOnline } from "./net.ts";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -42,7 +43,7 @@ export const MAX_PER_HOUR = 10;
 export const MAX_TRIES = 3;
 const QUIET_FROM = 23; // Japan time hours
 const QUIET_TO = 7;
-const MAX_TEXT = 1000;
+const MAX_TEXT = 3800; // Telegram takes 4096; captions to copy must arrive whole (D-091)
 const TOKEN = /^\d{6,12}:[A-Za-z0-9_-]{30,60}$/;
 const CHAT = /^-?\d{1,20}$/;
 
@@ -210,6 +211,7 @@ export async function sendPending(eventLog: string, token: string | undefined, f
       status = response.status;
       if (response.ok) {
         appendFileSync(notifyFile(dataDir), `${JSON.stringify({ type: "sent", id: notice.id, time: now.toISOString() } satisfies Sent)}\n`, "utf8");
+        logTalk(dataDir, "bot", notice.text, now); // the Chief sees the notices too (D-083)
         sent += 1;
         budget -= 1;
         continue;

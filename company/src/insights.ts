@@ -31,7 +31,7 @@ export function snapshots(dataDir: string): Snapshot[] {
   return readJsonLines<Snapshot>(logFile(dataDir)).filter((r) => r.type === "snapshot");
 }
 
-async function token(c: NonNullable<PublishCredentials["youtube"]>, http: HttpFetch): Promise<string> {
+export async function googleAccessToken(c: NonNullable<PublishCredentials["youtube"]>, http: HttpFetch): Promise<string> {
   const body = new URLSearchParams({ client_id: c.clientId, client_secret: c.clientSecret, refresh_token: c.refreshToken, grant_type: "refresh_token" }).toString();
   const r = await http("https://oauth2.googleapis.com/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body, signal: AbortSignal.timeout(20_000) });
   const v = (await r.json()) as { access_token?: unknown };
@@ -39,16 +39,16 @@ async function token(c: NonNullable<PublishCredentials["youtube"]>, http: HttpFe
   return v.access_token;
 }
 
-type Report = { columnHeaders?: { name: string }[]; rows?: unknown[][] };
+export type Report = { columnHeaders?: { name: string }[]; rows?: unknown[][] };
 
-async function report(http: HttpFetch, auth: string, params: Record<string, string>): Promise<Report> {
+export async function report(http: HttpFetch, auth: string, params: Record<string, string>): Promise<Report> {
   const q = new URLSearchParams({ ids: "channel==MINE", ...params }).toString();
   const r = await http(`https://youtubeanalytics.googleapis.com/v2/reports?${q}`, { method: "GET", headers: { authorization: `Bearer ${auth}` }, signal: AbortSignal.timeout(30_000) });
   if (!r.ok) throw new Error(`YouTube Analytics answered ${r.status}.`);
   return (await r.json()) as Report;
 }
 
-function column(rep: Report, name: string): number {
+export function column(rep: Report, name: string): number {
   return (rep.columnHeaders ?? []).findIndex((h) => h.name === name);
 }
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : Number(v) || 0);
@@ -68,7 +68,7 @@ export function biggestDrop(points: [number, number][]): { atPercent: number; fr
 }
 
 export async function fetchInsights(c: NonNullable<PublishCredentials["youtube"]>, http: HttpFetch, now: Date): Promise<Snapshot> {
-  const auth = await token(c, http);
+  const auth = await googleAccessToken(c, http);
   const end = msToJst(now.getTime() - 86400000).slice(0, 10); // yesterday: today's numbers are not in yet
   const start = msToJst(now.getTime() - 28 * 86400000).slice(0, 10);
   const totalsRep = await report(http, auth, { startDate: start, endDate: end, metrics: "views,estimatedMinutesWatched,averageViewPercentage,subscribersGained" });
