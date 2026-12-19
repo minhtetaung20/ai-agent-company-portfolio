@@ -6,7 +6,7 @@
 // revision only when the script is at fault).
 //
 // Safety:
-// - Only button presses and replies from the owner's own private chat (the chat id saved by setup-notify.cmd,
+// - Only button presses and replies from the owner's own private chat (the chat id saved by setup/setup-notify.cmd,
 //   checked against both the sender and the chat) are acted on. Everything else is ignored without an answer.
 // - Buttons carry a random 8-character card key, never a file name or id; an unknown key does nothing.
 // - Each Telegram update is handled once (its offset is saved). A decided video can be decided again only

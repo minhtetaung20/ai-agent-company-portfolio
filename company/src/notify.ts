@@ -227,7 +227,7 @@ export async function sendPending(eventLog: string, token: string | undefined, f
     appendFileSync(notifyFile(dataDir), `${JSON.stringify({ type: "failed", id: notice.id, status, time: now.toISOString() } satisfies Failed)}\n`, "utf8");
     failed += 1;
     if (status === 401 || status === 403 || status === 404) {
-      recordError(eventLog, "phone notices", new Error(`Telegram refused the bot (status ${status}); run setup-notify.cmd again`), now);
+      recordError(eventLog, "phone notices", new Error(`Telegram refused the bot (status ${status}); run setup/setup-notify.cmd again`), now);
       break;
     }
   }

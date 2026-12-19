@@ -1,4 +1,4 @@
-# YouTube sign-in for auto-upload and YouTube Insights (D-080). Double-click setup-youtube.cmd.
+# YouTube sign-in for auto-upload and YouTube Insights (D-080). Double-click setup\setup-youtube.cmd.
 # Before this: in Google Cloud Console make a project, turn on "YouTube Data API v3" and "YouTube Analytics API",
 # set up the OAuth consent screen (External; add your own Google account as a test user, then press
 # "Publish app" so the sign-in does not expire after 7 days), and create an OAuth client of type "Desktop app".
@@ -13,7 +13,7 @@
 # Your password is typed only on Google's own page. To take the access back later: myaccount.google.com ->
 # Security -> Third-party access, or run this again.
 #
-# -Channel my (setup-youtube-myanmar.cmd, D-081): the Myanmar Battle Atlas channel (battleatlas.official).
+# -Channel my (setup\setup-youtube-myanmar.cmd, D-081): the Myanmar Battle Atlas channel (battleatlas.official).
 # It uses the same Google app (no JSON file needed if the English channel was set up first) and keeps its own
 # refresh token ("capy-company/youtube-refresh-my"). The Burmese long video then goes there too.
 param([ValidateSet("en", "my")][string]$Channel = "en")

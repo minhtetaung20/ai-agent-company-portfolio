@@ -309,7 +309,7 @@ test("activity: working (draft, night run, upload), ready, offline; the heartbea
 test("scripts: tray light, TikTok and Myanmar sign-ins, offline night run, network trigger (ASCII, CRLF, no secrets)", () => {
   const root = join(import.meta.dirname, "..", "..");
   const read = (p: string) => readFileSync(join(root, p), "utf8");
-  for (const p of ["scripts/status-tray.ps1", "scripts/setup-tiktok.ps1", "scripts/store-secret.ps1", "setup-tiktok.cmd", "setup-youtube-myanmar.cmd"]) {
+  for (const p of ["scripts/status-tray.ps1", "scripts/setup-tiktok.ps1", "scripts/store-secret.ps1", "setup/setup-tiktok.cmd", "setup/setup-youtube-myanmar.cmd"]) {
     const s = read(p);
     assert.ok(/^[\x00-\x7f]*$/.test(s), `${p} is ASCII`);
     assert.ok(!/[^\r]\n/.test(s), `${p} has CRLF line ends`);

@@ -5,7 +5,7 @@
 //
 //   Facebook (both Pages): daily Views (Meta's "Views", page_media_view; page_impressions if Meta refuses the
 //     new name), daily follows / unfollows, the follower total, and each reel's plays, follows and watch time.
-//     Needs read_insights on the Page token (setup-facebook.cmd, once more).
+//     Needs read_insights on the Page token (setup/setup-facebook.cmd, once more).
 //   YouTube (English and Myanmar channels): daily views, subscribers gained / lost, the subscriber total and the
 //     top videos (YouTube Analytics, read only; the sign-in already has yt-analytics.readonly).
 //   TikTok (both accounts): followers and each video's lifetime views (Display API: user.info.stats,
@@ -13,7 +13,7 @@
 //     difference between two days is that day's views.
 //
 // Everything goes to data/channel-stats.json (one file, rewritten) and, when the owner has given the GitHub
-// token (setup-github-stats.cmd), the same file goes to the private repo's "stats" branch, where the Channels HQ
+// token (setup/setup-github-stats.cmd), the same file goes to the private repo's "stats" branch, where the Channels HQ
 // dashboard's daily task reads it. Only the numbers file is sent; no secret is ever in it.
 
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -341,7 +341,7 @@ async function tiktokAccount(http: HttpFetch, channel: StatsChannel, c: TikTokCr
   }
   const handle = tiktokHandle(videos);
   if (handle !== undefined && handle !== TIKTOK_HANDLES[who]) {
-    throw new ReadError(`TikTok: ဒီ sign-in က @${handle} ဖြစ်နေတယ်၊ @${TIKTOK_HANDLES[who]} မဟုတ်ဘူး (setup-tiktok.cmd ပြန် run၊ @${TIKTOK_HANDLES[who]} နဲ့ log in)`, true, true);
+    throw new ReadError(`TikTok: ဒီ sign-in က @${handle} ဖြစ်နေတယ်၊ @${TIKTOK_HANDLES[who]} မဟုတ်ဘူး (setup/setup-tiktok.cmd ပြန် run၊ @${TIKTOK_HANDLES[who]} နဲ့ log in)`, true, true);
   }
   return { videos, followers };
 }
@@ -412,12 +412,12 @@ export async function readChannelStats(dataDir: string, creds: PublishCredential
     }
   };
   const pages = readPageIds(dataDir);
-  await attempt("fb-ba", !pages.ba || !creds.facebook ? "Facebook sign-in မရှိသေး (setup-facebook.cmd)" : undefined, () => facebookPage(http, "fb-ba", pages.ba, creds.facebook!.pageToken, fromFor("fb-ba"), to, metrics, settings.start));
-  await attempt("fb-aia", !pages.aia || !creds.facebookAiAtlas ? "Facebook sign-in မရှိသေး (setup-facebook.cmd)" : undefined, () => facebookPage(http, "fb-aia", pages.aia, creds.facebookAiAtlas!.pageToken, fromFor("fb-aia"), to, metrics, settings.start));
-  await attempt("yt-mm", creds.youtubeMy ? undefined : "YouTube Myanmar sign-in မရှိသေး (setup-youtube-myanmar.cmd)", () => youtubeChannel(http, "yt-mm", creds.youtubeMy!, fromFor("yt-mm"), to, settings.start, audienceDue("yt-mm")));
-  await attempt("yt-en", creds.youtube ? undefined : "YouTube sign-in မရှိသေး (setup-youtube.cmd)", () => youtubeChannel(http, "yt-en", creds.youtube!, fromFor("yt-en"), to, settings.start, audienceDue("yt-en")));
+  await attempt("fb-ba", !pages.ba || !creds.facebook ? "Facebook sign-in မရှိသေး (setup/setup-facebook.cmd)" : undefined, () => facebookPage(http, "fb-ba", pages.ba, creds.facebook!.pageToken, fromFor("fb-ba"), to, metrics, settings.start));
+  await attempt("fb-aia", !pages.aia || !creds.facebookAiAtlas ? "Facebook sign-in မရှိသေး (setup/setup-facebook.cmd)" : undefined, () => facebookPage(http, "fb-aia", pages.aia, creds.facebookAiAtlas!.pageToken, fromFor("fb-aia"), to, metrics, settings.start));
+  await attempt("yt-mm", creds.youtubeMy ? undefined : "YouTube Myanmar sign-in မရှိသေး (setup/setup-youtube-myanmar.cmd)", () => youtubeChannel(http, "yt-mm", creds.youtubeMy!, fromFor("yt-mm"), to, settings.start, audienceDue("yt-mm")));
+  await attempt("yt-en", creds.youtube ? undefined : "YouTube sign-in မရှိသေး (setup/setup-youtube.cmd)", () => youtubeChannel(http, "yt-en", creds.youtube!, fromFor("yt-en"), to, settings.start, audienceDue("yt-en")));
   for (const [channel, who] of [["tt-ba", "battle-atlas"], ["tt-aia", "ai-atlas"]] as const) {
-    await attempt(channel, creds.tiktok?.accounts[who] ? undefined : "TikTok sign-in မရှိသေး (setup-tiktok.cmd)", async () => {
+    await attempt(channel, creds.tiktok?.accounts[who] ? undefined : "TikTok sign-in မရှိသေး (setup/setup-tiktok.cmd)", async () => {
       const t = await tiktokAccount(http, channel, creds.tiktok!, who);
       appendFileSync(tiktokFile(dataDir), `${JSON.stringify({ type: "tiktok", date: jstDate(now.getTime()), channel, followers: t.followers, total: t.videos.reduce((n, v) => n + v.views, 0), videos: t.videos.length } satisfies TikTokSnap)}\n`, "utf8");
       return { days: [], videos: t.videos, followers: t.followers };
@@ -531,6 +531,6 @@ export function statsLine(dataDir: string): string {
   const run = statsRuns(dataDir).at(-1);
   if (run === undefined) return "📊 Channel ဂဏန်း: မဖတ်ရသေး (မနက် ၅:၃၀ နောက်ပိုင်း online ဖြစ်ရင် ဖတ်မယ်)";
   const mark = (c: StatsChannel) => (run.ok.includes(c) ? "✅" : "—");
-  const push = { pushed: "GitHub ✅", same: "GitHub ✅", "no-token": "GitHub — (setup-github-stats.cmd)", failed: "GitHub ⚠️", off: "" }[run.pushed];
+  const push = { pushed: "GitHub ✅", same: "GitHub ✅", "no-token": "GitHub — (setup/setup-github-stats.cmd)", failed: "GitHub ⚠️", off: "" }[run.pushed];
   return `📊 ဂဏန်း (${msToJst(Date.parse(run.time)).slice(5, 16).replace("T", " ")}): FB BA ${mark("fb-ba")} · FB AIA ${mark("fb-aia")} · YT MM ${mark("yt-mm")} · YT EN ${mark("yt-en")} · TT BA ${mark("tt-ba")} · TT AIA ${mark("tt-aia")} · ${push}`;
 }

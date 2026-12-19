@@ -1,4 +1,4 @@
-# Windsor.ai API key for TikTok comment replies (D-105). Double-click setup-windsor.cmd once.
+# Windsor.ai API key for TikTok comment replies (D-105). Double-click setup\setup-windsor.cmd once.
 # Why: TikTok gives comment access only to approved apps. Windsor.ai's TikTok app is approved, and the TikTok
 # accounts are already connected there, so the company reads and answers TikTok comments through Windsor's API.
 # Before this (once), on windsor.ai (signed in):

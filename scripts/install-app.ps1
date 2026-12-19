@@ -1,4 +1,4 @@
-# Puts an "AI Agents Company" icon on the desktop and in the Start menu. Run once: double-click install-app.cmd.
+# Puts an "AI Agents Company" icon on the desktop and in the Start menu. Run once: double-click setup\install-app.cmd.
 # The icon starts the office (scripts\start-app.ps1) and opens it in its own window. Nothing is downloaded.
 
 $ErrorActionPreference = "Stop"

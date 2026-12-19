@@ -62,5 +62,5 @@ test("the daily starter plans, writes and storyboards, and handles the key like 
   assert.match(script, /Get-CapyStoredKey/);
   assert.match(script, /Remove-Item Env:CAPY_TEXT_RUN_KEY/);
   assert.ok(!/Write-Host[^\n]*\$plain/.test(script));
-  assert.match(readFileSync(new URL("../../daily.cmd", import.meta.url), "utf8"), /scripts\\daily\.ps1/);
+  assert.match(readFileSync(new URL("../../tools/daily.cmd", import.meta.url), "utf8"), /scripts\\daily\.ps1/);
 });

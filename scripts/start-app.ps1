@@ -1,8 +1,8 @@
-# The desktop app. The "AI Agents Company" icon (made by install-app.cmd) runs this hidden: it starts the
+# The desktop app. The "AI Agents Company" icon (made by setup\install-app.cmd) runs this hidden: it starts the
 # office in the background on the fixed local port 4317 with the stored key and opens it in its own app
 # window. Each click restarts the office first, so the window always shows the newest version.
 # There is no console window; if something is wrong a message box says so.
-# -Page opens a page of the office instead of the front, e.g. "render/ba-test-001?auto=1" (render-maps.cmd).
+# -Page opens a page of the office instead of the front, e.g. "render/ba-test-001?auto=1" (tools\render-maps.cmd).
 # -Background (D-077, the "AI Agents Company - office" task at Windows sign-in): starts the office with no
 # window and does nothing if an office is already running, so the phone bot answers whenever the laptop is on.
 # In both modes the office is watched: if it stops by itself it is started again (at most 5 times an hour).
@@ -71,7 +71,7 @@ if (-not (Test-Path $log)) { New-Item -ItemType File $log | Out-Null }
 . (Join-Path $PSScriptRoot "capy-credential.ps1")
 $plain = Get-CapyStoredKey
 if ([string]::IsNullOrWhiteSpace($plain)) {
-  Stop-Starter "No stored key yet. Run start-live.cmd once to save it, then open the app again."
+  Stop-Starter "No stored key yet. Run tools\start-live.cmd once to save it, then open the app again."
 }
 $env:CAPY_TEXT_RUN_KEY = $plain
 Remove-Variable plain

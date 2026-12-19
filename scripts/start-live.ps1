@@ -1,9 +1,9 @@
-# Starts the office for one live text run. Run it by double-clicking start-live.cmd in the repository root.
+# Starts the office for one live text run. Run it by double-clicking tools\start-live.cmd.
 #
 # The key is kept in Windows Credential Manager for this Windows user (owner decision D-036). The first run asks
 # for it once, hidden, and saves it there. Later runs read it from there. It is never printed, never written to the
 # repository or a log, and it is removed from this window when the office stops. To replace or remove it,
-# double-click forget-key.cmd. Do not start Claude Code in this window.
+# double-click setup\forget-key.cmd. Do not start Claude Code in this window.
 
 $ErrorActionPreference = "Stop"
 

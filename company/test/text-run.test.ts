@@ -1461,9 +1461,9 @@ test("an owner-approved ceiling applies only to its episode target and stays wit
 
 test("the live starter asks for the key hidden and keeps it in its own window", () => {
   const root = fileURLToPath(new URL("../../", import.meta.url));
-  const cmd = readFileSync(join(root, "start-live.cmd"), "utf8");
+  const cmd = readFileSync(join(root, "tools", "start-live.cmd"), "utf8");
   const script = readFileSync(join(root, "scripts", "start-live.ps1"), "utf8");
-  assert.match(cmd, /powershell\.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\\start-live\.ps1"/);
+  assert.match(cmd, /powershell\.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0\.\.\\scripts\\start-live\.ps1"/);
   assert.match(script, /Read-Host "CAPY_TEXT_RUN_KEY \(typing is hidden\)" -AsSecureString/);
   assert.match(script, /\$env:Path = "\$nodeDir;" \+ \$env:Path/);
   assert.match(script, /\$env:TEXT_RUN_MODE = "live"/);

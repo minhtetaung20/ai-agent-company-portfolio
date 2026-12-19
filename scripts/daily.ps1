@@ -1,7 +1,7 @@
 # The daily run: plans today's script requests from the owner-approved topic queue (inside the daily cap and
 # the monthly budget), writes them live with the stored key, makes the storyboards, the map specs, the voice
 # (free Windows test voice for now) and then opens the draft cut, which saves the video and sends it to the
-# owner's Review page at least one day before its posting slot. Double-click daily.cmd.
+# owner's Review page at least one day before its posting slot. Double-click tools\daily.cmd.
 # No Higgsfield credits, no ElevenLabs credits, no posting.
 #
 # -Unattended (the scheduled run, D-071): no questions, no pauses; runs at most once a day, at the first check
@@ -88,7 +88,7 @@ if (-not "$nodeVersion".StartsWith("v24")) {
 . (Join-Path $PSScriptRoot "capy-credential.ps1")
 $plain = Get-CapyStoredKey
 if ([string]::IsNullOrWhiteSpace($plain)) {
-  Stop-Starter "No stored key. Run start-live.cmd once to save it. Nothing was run."
+  Stop-Starter "No stored key. Run tools\start-live.cmd once to save it. Nothing was run."
 }
 $env:CAPY_TEXT_RUN_KEY = $plain
 Remove-Variable plain

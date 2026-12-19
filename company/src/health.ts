@@ -151,9 +151,9 @@ export function healthChecks(input: HealthInput): Check[] {
   if (input.notify !== undefined) {
     const n = input.notify;
     checks.push(!n.setUp
-      ? { name: "Phone notices", ok: true, detail: "not set up (optional: setup-notify.cmd)" }
+      ? { name: "Phone notices", ok: true, detail: "not set up (optional: setup/setup-notify.cmd)" }
       : !n.tokenPresent
-        ? { name: "Phone notices", ok: false, detail: "set up, but the bot token was not found: run setup-notify.cmd again" }
+        ? { name: "Phone notices", ok: false, detail: "set up, but the bot token was not found: run setup/setup-notify.cmd again" }
         : { name: "Phone notices", ok: true, detail: `on; ${n.waiting} waiting; last sent ${n.lastSent ?? "never"}` });
   }
   const last = lastBackup(input.eventLog);

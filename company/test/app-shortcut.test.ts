@@ -49,7 +49,7 @@ test("the app starter restarts its own office, keeps the key safe, and the insta
   assert.match(installer, /CreateShortcut/);
   assert.match(installer, /app-icon\.ico/);
   assert.ok(!/Invoke-WebRequest|Remove-Item|Set-ItemProperty/.test(installer));
-  assert.match(readFileSync(new URL("../../install-app.cmd", import.meta.url), "utf8"), /scripts\\install-app\.ps1/);
+  assert.match(readFileSync(new URL("../../setup/install-app.cmd", import.meta.url), "utf8"), /scripts\\install-app\.ps1/);
 });
 
 test("the live office is titled AI Agents Company and serves its icon", { skip: ICON_SKIP }, async () => {

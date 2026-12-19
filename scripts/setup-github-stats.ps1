@@ -1,4 +1,4 @@
-# GitHub token for the numbers file (D-097). Double-click setup-github-stats.cmd once.
+# GitHub token for the numbers file (D-097). Double-click setup\setup-github-stats.cmd once.
 # What it gives you: every morning the company sends ONE file with the channel numbers (no secrets) to the
 # private repository's "stats" branch; the Channels HQ dashboard reads it from there.
 # Before this (once), on github.com (signed in as minhtetaung20):

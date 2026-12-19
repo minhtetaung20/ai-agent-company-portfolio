@@ -9,7 +9,7 @@
 //
 // Money: ElevenLabs characters from the owner's own plan (about 1,000-2,000 for a 70-90 s video), only after
 // the owner approves a plan, at most `dailyCharacters` a day (data/voice-settings.json, default 6,000).
-// The key lives in Windows Credential Manager (capy-company/elevenlabs-key, set by setup-elevenlabs.cmd) and
+// The key lives in Windows Credential Manager (capy-company/elevenlabs-key, set by setup/setup-elevenlabs.cmd) and
 // reaches the office as CAPY_ELEVEN_KEY for that window only; only api.elevenlabs.io is called.
 // Nothing is posted here. Log: data/aia-studio.jsonl.
 

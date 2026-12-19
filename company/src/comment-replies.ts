@@ -7,7 +7,7 @@
 // question is answered only when the answer is sure (otherwise thanks, and maybe a future video).
 // TikTok (D-105): TikTok gives comment access only to approved apps; Windsor.ai's is approved and both TikTok
 // accounts are connected there, so TikTok comments are read and answered through Windsor's API (key from
-// setup-windsor.cmd; Windsor's write actions must be on).
+// setup/setup-windsor.cmd; Windsor's write actions must be on).
 // Settings: data/comment-settings.json {"enabled": true, "time": "20:30", "maxPerChannel": 40, "dailyUsd": 0.5}
 // Log: data/comment-replies.jsonl (each comment once: answered or why not). A summary goes to the phone.
 

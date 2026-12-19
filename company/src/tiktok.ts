@@ -35,11 +35,11 @@ export async function tiktokToken(c: TikTokCreds, channel: Channel, http: HttpFe
   const cached = access.get(channel);
   if (cached !== undefined && cached.until > now + 5 * 60_000) return cached.token;
   const refresh = c.accounts[channel];
-  if (refresh === undefined) throw new Error(`TikTok is not signed in for ${channel}. Run setup-tiktok.cmd.`);
+  if (refresh === undefined) throw new Error(`TikTok is not signed in for ${channel}. Run setup/setup-tiktok.cmd.`);
   const body = new URLSearchParams({ client_key: c.clientKey, client_secret: c.clientSecret, grant_type: "refresh_token", refresh_token: refresh }).toString();
   const r = await http(`${TIKTOK_API}/oauth/token/`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body, signal: AbortSignal.timeout(20_000) });
   const v = (await r.json()) as { access_token?: unknown; expires_in?: unknown; refresh_token?: unknown; error?: unknown; error_description?: unknown };
-  if (!r.ok || typeof v.access_token !== "string") throw new Error(`TikTok sign-in failed (${r.status} ${clean(String(v.error ?? ""))}). Run setup-tiktok.cmd again.`);
+  if (!r.ok || typeof v.access_token !== "string") throw new Error(`TikTok sign-in failed (${r.status} ${clean(String(v.error ?? ""))}). Run setup/setup-tiktok.cmd again.`);
   if (typeof v.refresh_token === "string" && v.refresh_token.length > 10 && v.refresh_token !== refresh) {
     c.accounts[channel] = v.refresh_token;
     try {

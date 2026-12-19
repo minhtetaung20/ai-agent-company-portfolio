@@ -1,5 +1,5 @@
 # Runs the owner-approved script requests in company\data\script-requests once, live, with the stored key.
-# Double-click write-script.cmd in the repository root. Each request has its own money ceiling (at most 0.50 USD)
+# Double-click tools\write-script.cmd. Each request has its own money ceiling (at most 0.50 USD)
 # and runs once; a stopped request is never retried by itself. Writes text only: no media, no posting.
 
 $ErrorActionPreference = "Stop"
@@ -26,7 +26,7 @@ if (-not "$nodeVersion".StartsWith("v24")) {
 . (Join-Path $PSScriptRoot "capy-credential.ps1")
 $plain = Get-CapyStoredKey
 if ([string]::IsNullOrWhiteSpace($plain)) {
-  Stop-Starter "No stored key. Run start-live.cmd once to save it. Nothing was run."
+  Stop-Starter "No stored key. Run tools\start-live.cmd once to save it. Nothing was run."
 }
 $env:CAPY_TEXT_RUN_KEY = $plain
 Remove-Variable plain

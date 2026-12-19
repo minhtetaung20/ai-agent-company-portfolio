@@ -1,4 +1,4 @@
-# Facebook Page sign-in for auto-upload (D-080). Double-click setup-facebook.cmd.
+# Facebook Page sign-in for auto-upload (D-080). Double-click setup\setup-facebook.cmd.
 # Before this: at developers.facebook.com create an app (use case: "Manage everything on your Page") with your
 # own Facebook account, which manages the Battle Atlas Page. Keep the app in Development mode (only you use it).
 # Then open Tools -> Graph API Explorer, pick your app, add the permissions pages_show_list,

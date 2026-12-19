@@ -1,4 +1,4 @@
-# ElevenLabs voice for the AI Atlas studio (D-085). Double-click setup-elevenlabs.cmd.
+# ElevenLabs voice for the AI Atlas studio (D-085). Double-click setup\setup-elevenlabs.cmd.
 # Before this: on elevenlabs.io (signed in) open your profile -> API Keys -> Create API key. Give it
 # "Text to Speech" access, and read access to "Voices", "Models" and "User" (the company reads how many
 # characters are left before it spends any), then copy it.

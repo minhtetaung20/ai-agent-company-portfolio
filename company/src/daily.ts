@@ -8,7 +8,7 @@ import { budgetAllows } from "./budget.ts";
 import { yenPerDollar } from "./money.ts";
 
 // The daily planner keeps a queue of owner-approved topics and turns the next ones into script requests,
-// inside a daily money cap the owner set. It only writes request files; write-script.cmd runs them.
+// inside a daily money cap the owner set. It only writes request files; tools/write-script.cmd runs them.
 
 export type Topic = {
   topicId: string;

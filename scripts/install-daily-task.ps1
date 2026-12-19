@@ -72,7 +72,7 @@ Register-ScheduledTask -TaskName $officeName -Action $officeAction -Trigger $log
 Start-ScheduledTask -TaskName $officeName
 Write-Host "The office now starts by itself (no window) when you sign in to Windows, and it is running now."
 
-Write-Host ("The automatic run is on: once a day, at the first moment after " + $At + " that the laptop is on and online, starting " + $start.ToString("yyyy-MM-dd") + ". Use remove-daily-task.cmd to turn it off.")
+Write-Host ("The automatic run is on: once a day, at the first moment after " + $At + " that the laptop is on and online, starting " + $start.ToString("yyyy-MM-dd") + ". Use setup\remove-daily-task.cmd to turn it off.")
 $answer = Read-Host "Type T and Enter to start one run now as a test (or just Enter to finish)"
 if ($answer -eq "T" -or $answer -eq "t") {
   Start-ScheduledTask -TaskName $name

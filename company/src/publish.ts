@@ -150,7 +150,7 @@ export async function youtubeToken(c: NonNullable<PublishCredentials["youtube"]>
   const body = new URLSearchParams({ client_id: c.clientId, client_secret: c.clientSecret, refresh_token: c.refreshToken, grant_type: "refresh_token" }).toString();
   const r = await http("https://oauth2.googleapis.com/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body, signal: AbortSignal.timeout(20_000) });
   const v = (await r.json()) as { access_token?: unknown; error?: unknown };
-  if (!r.ok || typeof v.access_token !== "string") throw new Error(`YouTube sign-in failed (${r.status} ${clean(String(v.error ?? ""))}). Run setup-youtube.cmd again.`);
+  if (!r.ok || typeof v.access_token !== "string") throw new Error(`YouTube sign-in failed (${r.status} ${clean(String(v.error ?? ""))}). Run setup/setup-youtube.cmd again.`);
   return v.access_token;
 }
 

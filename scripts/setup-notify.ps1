@@ -1,4 +1,4 @@
-# Phone notices setup (D-070). Double-click setup-notify.cmd.
+# Phone notices setup (D-070). Double-click setup\setup-notify.cmd.
 # 1. Paste the bot token from @BotFather (hidden while typing). It is checked, then stored in Windows
 #    Credential Manager as "capy-company/notify-bot-token" for this Windows user only. It is never shown,
 #    written to a file or a log.
@@ -63,7 +63,7 @@ for ($i = 0; $i -lt 3 -and $null -eq $chatId; $i++) {
 }
 if ($null -eq $chatId) {
   Remove-Variable token
-  Stop-Setup "No message to the bot was found. Send the bot a message, then run setup-notify.cmd again (the token is kept)."
+  Stop-Setup "No message to the bot was found. Send the bot a message, then run setup\setup-notify.cmd again (the token is kept)."
 }
 
 $data = Join-Path $repo "company\data"
@@ -84,5 +84,5 @@ try {
 }
 Write-Host ""
 if ($ok) { Write-Host "Done. A test message was sent to your phone. Restart the office app to turn notices on." }
-else { Write-Host "The test message was not sent. Check the internet and run setup-notify.cmd again." }
+else { Write-Host "The test message was not sent. Check the internet and run setup\setup-notify.cmd again." }
 Read-Host "Press Enter to close" | Out-Null

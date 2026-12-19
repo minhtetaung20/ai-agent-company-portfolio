@@ -1,4 +1,4 @@
-# TikTok sign-in for TikTok inbox drafts (D-081). Double-click setup-tiktok.cmd, once per TikTok account
+# TikTok sign-in for TikTok inbox drafts (D-081). Double-click setup\setup-tiktok.cmd, once per TikTok account
 # (Battle Atlas, then AI Atlas Myanmar).
 # What it gives you: about 90 minutes before a TikTok posting time the company puts the approved video into
 # that account's TikTok inbox as a draft; TikTok shows a notification; you open it, paste the caption (the
@@ -123,7 +123,7 @@ try {
 } catch { }
 if ($null -ne $got -and $got -ne $handle) {
   $tokens = $null
-  Stop-Setup ("This sign-in is @" + $got + ", not @" + $handle + " (" + $accountName + "). Nothing was saved. On tiktok.com log out of @" + $got + " (or switch account) and log in as @" + $handle + ", then run setup-tiktok.cmd again and choose " + $which + ".")
+  Stop-Setup ("This sign-in is @" + $got + ", not @" + $handle + " (" + $accountName + "). Nothing was saved. On tiktok.com log out of @" + $got + " (or switch account) and log in as @" + $handle + ", then run setup\setup-tiktok.cmd again and choose " + $which + ".")
 }
 if ($null -eq $got) { Write-Host ("Could not see the account's handle (no videos yet). Check the name below is " + $accountName + ".") }
 
@@ -138,5 +138,5 @@ Write-Host ""
 Write-Host ("Saved. TikTok account: " + $name + " (" + $accountName + ", @" + $handle + ")")
 Write-Host "The company can now read this account's numbers. TikTok drafts stay as you set them (off unless you turned them on)."
 Write-Host "Open the app again (desktop icon) so the office uses it."
-Write-Host "For the other TikTok account, run setup-tiktok.cmd again and choose the other number."
+Write-Host "For the other TikTok account, run setup\setup-tiktok.cmd again and choose the other number."
 Read-Host "Press Enter to close" | Out-Null

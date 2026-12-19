@@ -172,6 +172,6 @@ test("the Windows starter uses the stored key, never prints it, and removes it",
   assert.ok(!/Write-Host[^\n]*CAPY_TEXT_RUN_KEY/.test(script));
   assert.ok(!/Write-Host[^\n]*\$plain/.test(script));
   assert.ok(!script.includes("ANTHROPIC_API_KEY ="));
-  const starter = readFileSync(new URL("../../write-script.cmd", import.meta.url), "utf8");
+  const starter = readFileSync(new URL("../../tools/write-script.cmd", import.meta.url), "utf8");
   assert.match(starter, /scripts\\write-script\.ps1/);
 });

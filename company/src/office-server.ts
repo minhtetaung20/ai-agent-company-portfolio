@@ -573,7 +573,7 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
         // says why at once (once a day) and nothing is called
         const holds = voiceHolds(dataDir, scriptCharacters(loadPlan(dataDir, voicing.j.planFile)), now());
         if (settings === null || key === undefined || key.length < 20) {
-          queueNotice(dataDir, "review_blocked", `studio-nokey:${voicing.j.id}`, `🎙 AI Atlas video "${voicing.j.topic}" ကို ထုတ်ဖို့ အသံ (ElevenLabs) ချိတ်ရသေးတယ်: setup-elevenlabs.cmd ကို တစ်ခါ run ပေးပါ။`, now());
+          queueNotice(dataDir, "review_blocked", `studio-nokey:${voicing.j.id}`, `🎙 AI Atlas video "${voicing.j.topic}" ကို ထုတ်ဖို့ အသံ (ElevenLabs) ချိတ်ရသေးတယ်: setup/setup-elevenlabs.cmd ကို တစ်ခါ run ပေးပါ။`, now());
         } else if (holds.length > 0) {
           const hkey = `studio-hold:${voicing.j.id}:${ownerToday(now())}:${holds.map((h) => h.kind).join(",")}`;
           const text = `⏸ "${voicing.j.topic}" — အသံ မထုတ်သေးပါ၊ credit မသုံးပါ:\n${holds.map((h) => `• ${h.text}`).join("\n")}`;
@@ -644,7 +644,7 @@ export async function startOfficeServer(options: OfficeServerOptions): Promise<R
         if (weekDue(dataDir, now()) && chatId !== "" && now().getTime() - lastAutopilotTry > 30 * 60_000) {
           lastAutopilotTry = now().getTime();
           const account = env.CAPY_ELEVEN_KEY ? await elevenLabsAccount(env.CAPY_ELEVEN_KEY, elevenAccountFetch) : undefined;
-          if (account === undefined) queueNotice(dataDir, "review_blocked", `autopilot-balance:${ownerToday(now())}`, "🧭 AI Atlas: ElevenLabs balance ကို ဖတ်မရလို့ ဒီအပတ် အစီအစဉ် မချရသေးပါ (credit မသုံးပါ)။ ElevenLabs key ကို စစ်ပါ (setup-elevenlabs.cmd)။", now());
+          if (account === undefined) queueNotice(dataDir, "review_blocked", `autopilot-balance:${ownerToday(now())}`, "🧭 AI Atlas: ElevenLabs balance ကို ဖတ်မရလို့ ဒီအပတ် အစီအစဉ် မချရသေးပါ (credit မသုံးပါ)။ ElevenLabs key ကို စစ်ပါ (setup/setup-elevenlabs.cmd)။", now());
           else {
             const budget = voiceBudget(dataDir, account, now());
             const decision = decideWeek(dataDir, budget, now());
